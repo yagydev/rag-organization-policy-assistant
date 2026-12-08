@@ -1,0 +1,16 @@
+annotated-types==0.8.0
+anyio==4.15.1
+azure-core==1.41.0
+azure-identity==1.25.3
+azure-search-documents==12.0.0
+azure-storage-blob==12.30.1
+fastapi==0.141.1
+httpx==0.28.1
+openai==1.84.0
+pydantic==2.13.5
+pydantic-settings==2.15.0
+PyJWT==2.14.0
+pypdf==6.19.0
+python-dotenv==1.2.3
+starlette==1.6.0
+uvicorn==0.53.0

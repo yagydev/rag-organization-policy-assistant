@@ -1,0 +1,131 @@
+# Organization Policy Assistant — Local (Free)
+
+Same RAG architecture as the Azure version, fully free:
+
+| Component | Azure version | This version |
+|---|---|---|
+| Vector search | Azure AI Search | **ChromaDB** (local) |
+| Embeddings | Azure OpenAI | **OpenAI API** (text-embedding-3-small) |
+| Chat LLM | Azure OpenAI GPT-4o | **Groq** llama-3.3-70b (free tier) |
+| Auth | Microsoft Entra ID | **Static API key** |
+| Storage | Azure Blob | **Local folder** |
+| **Cost** | ~$75/month | **$0** |
+
+## Prerequisites
+
+- Python 3.12+
+- Node.js 22+
+- OpenAI API key → https://platform.openai.com/api-keys (new account gets $5 free)
+- Groq API key → https://console.groq.com (completely free, no card needed)
+
+## Setup
+
+### 1. Configure environment
+
+```bash
+cp .env.example .env
+# Fill in OPENAI_API_KEY, GROQ_API_KEY, API_SECRET_KEY
+```
+
+### 2. Backend
+
+```bash
+python -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+uvicorn backend.app.main:app --reload
+# → http://localhost:8000
+```
+
+### 3. Ingest a PDF
+
+Drop your PDF into `data/raw/`, edit the metadata block at the bottom of `ingestion/indexing/uploader.py`, then:
+
+```bash
+python -m ingestion.indexing.uploader
+```
+
+ChromaDB creates a `chroma_db/` folder automatically — no setup needed.
+
+### 4. Frontend
+
+```bash
+cd frontend
+cp .env.example .env.local
+# VITE_API_SECRET_KEY must match API_SECRET_KEY in root .env
+
+npm install
+npm run dev
+# → http://localhost:5173
+```
+
+## Project Structure
+
+```
+rag-policy-assistant-local/
+├── backend/
+│   └── app/
+│       ├── main.py                  # FastAPI — /health + /api/chat
+│       ├── core/config.py           # settings from .env
+│       ├── models/chat.py
+│       ├── rag/
+│       │   ├── retriever.py         # ChromaDB query → rerank → context
+│       │   ├── reranker.py
+│       │   ├── context_builder.py
+│       │   ├── generator.py         # Groq LLM
+│       │   ├── citation_builder.py
+│       │   └── prompt.py
+│       └── services/
+│           ├── chroma_client.py     # ChromaDB persistent client
+│           ├── retrieval.py         # vector search via ChromaDB
+│           ├── openai_client.py     # embedding via OpenAI API
+│           ├── groq_client.py       # chat completion via Groq
+│           ├── authentication.py    # static API key check
+│           └── security_headers.py
+├── ingestion/
+│   ├── processing/  pdf_loader, text_cleaner
+│   ├── chunking/    policy_chunker (section-aware, 600 tokens)
+│   ├── embeddings/  embedder (OpenAI, batched)
+│   └── indexing/    uploader.py → ChromaDB upsert
+├── frontend/src/
+│   ├── App.tsx               # no MSAL, just API key
+│   ├── services/chatApi.ts   # Bearer API_SECRET_KEY
+│   └── components/           # ChatInput, ChatMessage, CitationList
+├── data/raw/                 # drop PDFs here
+└── chroma_db/                # auto-created by ChromaDB
+```
+
+## RAG Pipeline
+
+```
+User query
+   │
+   ▼
+OpenAI embeddings (text-embedding-3-small)
+   │
+   ▼
+ChromaDB cosine similarity search (top 20 candidates)
+   │
+   ▼
+Reranker (sort by cosine score, keep top 5)
+   │
+   ▼
+Context builder (structured text with source metadata)
+   │
+   ▼
+Groq LLM (llama-3.3-70b) + system prompt
+   │
+   ▼
+Answer + citations
+```
+
+## Cost breakdown
+
+| Service | Free tier |
+|---|---|
+| Groq | 14,400 tokens/min, 1M tokens/day — plenty for demos |
+| OpenAI embeddings | ~$0.02 per 1M tokens (text-embedding-3-small) |
+| ChromaDB | Fully local, $0 |
+
+Ingesting a 20-page PDF costs ~$0.001. Running 500 queries costs ~$0.01 in embeddings.

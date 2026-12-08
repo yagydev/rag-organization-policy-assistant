@@ -1,0 +1,10 @@
+chromadb==0.6.3
+fastapi==0.115.6
+groq==0.13.1
+openai==1.59.9
+pypdf==5.1.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+python-dotenv==1.0.1
+starlette==0.41.3
+uvicorn==0.34.0
