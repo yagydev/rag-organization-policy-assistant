@@ -5,7 +5,7 @@ from pathlib import Path
 import chromadb
 from dotenv import load_dotenv
 
-from ingestion.processing.pdf_loader import load_pdf, extract_text_from_pdf
+from ingestion.processing.file_loader import load_file, SUPPORTED_EXTENSIONS
 from ingestion.processing.text_cleaner import clean_text
 from ingestion.chunking.policy_chunker import create_chunks
 from ingestion.embeddings.embedder import generate_embeddings_for_chunks
@@ -27,13 +27,8 @@ def get_collection():
     )
 
 
-def ingest_pdf(
-    pdf_path: Path,
-    document_id: str,
-    metadata: dict,
-) -> None:
-    reader = load_pdf(pdf_path)
-    pages = extract_text_from_pdf(reader)
+def ingest_file(file_path: Path, document_id: str, metadata: dict) -> None:
+    pages = load_file(file_path)
 
     cleaned_pages = [
         {"page_number": p["page_number"], "text": clean_text(p["text"])}
@@ -43,7 +38,7 @@ def ingest_pdf(
     chunks = create_chunks(cleaned_pages)
 
     if not chunks:
-        raise ValueError("No chunks were created from the PDF")
+        raise ValueError("No chunks were created from the file")
 
     logger.info(f"Created {len(chunks)} chunks")
 
@@ -53,14 +48,14 @@ def ingest_pdf(
 
     collection = get_collection()
 
-    ids = [chunk["chunk_id"] for chunk in embedded_chunks]
+    ids = [f"{file_path.name}::{chunk['chunk_id']}" for chunk in embedded_chunks]
     embeddings = [chunk["embedding"] for chunk in embedded_chunks]
     documents = [chunk["text"] for chunk in embedded_chunks]
     metadatas = [
         {
             "chunk_id": chunk["chunk_id"],
             "document_id": document_id,
-            "document_name": pdf_path.name,
+            "document_name": file_path.name,
             "page_number": chunk["page_number"],
             "section": chunk["section"],
             "department": metadata.get("department", ""),
@@ -80,23 +75,40 @@ def ingest_pdf(
         metadatas=metadatas,
     )
 
-    logger.info(f"Uploaded {len(embedded_chunks)} chunks to ChromaDB collection '{CHROMA_COLLECTION_NAME}'")
+    logger.info(f"Uploaded {len(embedded_chunks)} chunks to ChromaDB '{CHROMA_COLLECTION_NAME}'")
+
+
+def ingest_all_files(data_dir: Path) -> None:
+    files = [f for f in data_dir.iterdir() if f.suffix.lower() in SUPPORTED_EXTENSIONS]
+
+    if not files:
+        logger.warning(f"No supported files found in {data_dir}. Supported: {SUPPORTED_EXTENSIONS}")
+        return
+
+    logger.info(f"Found {len(files)} file(s) to ingest")
+
+    for i, file_path in enumerate(files, 1):
+        doc_id = f"DOC-{i:03d}"
+        logger.info(f"Ingesting [{i}/{len(files)}]: {file_path.name}")
+        try:
+            ingest_file(
+                file_path,
+                document_id=doc_id,
+                metadata={
+                    "department": "General",
+                    "policy_type": "Reference Document",
+                    "version": "1.0",
+                    "effective_date": "2026-01-01",
+                    "is_current": True,
+                    "access_level": "Internal Use",
+                },
+            )
+        except Exception as e:
+            logger.error(f"Failed to ingest {file_path.name}: {e}")
 
 
 if __name__ == "__main__":
-    pdf_path = Path(
-        "data/raw/HR-POL-001_EMPLOYEE_CODE_OF_CONDUCT_WORKPLACE_ETHICS_POLICY.pdf"
-    )
-
-    metadata = {
-        "department": "Human Resources",
-        "policy_type": "Code of Conduct & Workplace Ethics",
-        "version": "2.0",
-        "effective_date": "2026-10-01",
-        "is_current": True,
-        "access_level": "Internal Use",
-    }
-
-    logger.info("Starting ingestion...")
-    ingest_pdf(pdf_path, document_id="HR-POL-001", metadata=metadata)
+    data_dir = Path("data/raw")
+    logger.info(f"Starting ingestion — supported types: {SUPPORTED_EXTENSIONS}")
+    ingest_all_files(data_dir)
     logger.info("Done.")

@@ -1,57 +1,107 @@
-import { useState } from "react";
-import ChatInput from "./components/ChatInput";
-import ChatMessage from "./components/ChatMessage";
-import CitationList from "./components/CitationList";
-import { sendChatMessage } from "./services/chatApi";
+import { useEffect, useRef, useState } from "react";
+import AccessGate from "./components/AccessGate";
+import Composer from "./components/Composer";
+import Header from "./components/Header";
+import MessageBubble from "./components/MessageBubble";
+import Sidebar from "./components/Sidebar";
+import Welcome from "./components/Welcome";
+import { useConversations } from "./hooks/useConversations";
+import { ACCESS_REVOKED_EVENT, clearAccessCode, getAccessCode } from "./services/auth";
 import "./App.css";
 
-interface Citation {
-  document_name: string | null;
-  section: string | null;
-  page_number: number | null;
-  version: string | null;
-}
+const isMobile = () => window.matchMedia("(max-width: 800px)").matches;
 
 function App() {
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [answer, setAnswer] = useState<string | null>(null);
-  const [citations, setCitations] = useState<Citation[]>([]);
+  const [unlocked, setUnlocked] = useState(() => Boolean(getAccessCode()));
 
-  const handleSend = async (query: string) => {
-    setIsLoading(true);
-    setError(null);
+  useEffect(() => {
+    const revoke = () => setUnlocked(false);
+    window.addEventListener(ACCESS_REVOKED_EVENT, revoke);
+    return () => window.removeEventListener(ACCESS_REVOKED_EVENT, revoke);
+  }, []);
 
-    try {
-      const response = await sendChatMessage(query);
-      setAnswer(response.answer);
-      setCitations(response.citations);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to process your request.");
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  if (!unlocked) return <AccessGate onUnlock={() => setUnlocked(true)} />;
 
   return (
-    <div className="app">
-      <header className="app-header">
-        <div>
-          <h1>Organization Policy Assistant</h1>
-          <p>Ask questions about organization policies</p>
-        </div>
-      </header>
+    <Chat
+      onLock={() => {
+        clearAccessCode();
+        setUnlocked(false);
+      }}
+    />
+  );
+}
 
-      <main className="chat-container">
-        <section className="chat-messages">
-          {answer && <ChatMessage role="assistant" content={answer} />}
-          {answer && citations.length > 0 && <CitationList citations={citations} />}
-          {isLoading && <div className="loading-message">Thinking...</div>}
-          {error && <div className="error-message">{error}</div>}
-        </section>
+function Chat({ onLock }: { onLock: () => void }) {
+  const chat = useConversations();
+  const [sidebarOpen, setSidebarOpen] = useState(() => !isMobile());
+  const endRef = useRef<HTMLDivElement>(null);
 
-        <ChatInput onSend={handleSend} />
-      </main>
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [chat.messages, chat.isLoading, chat.activeId]);
+
+  const closeOnMobile = () => {
+    if (isMobile()) setSidebarOpen(false);
+  };
+
+  const isEmpty = chat.messages.length === 0;
+
+  return (
+    <div className={`shell ${sidebarOpen ? "sidebar-open" : ""}`}>
+      <Sidebar
+        conversations={chat.conversations}
+        activeId={chat.activeId}
+        loadingIds={chat.loadingIds}
+        open={sidebarOpen}
+        onNew={() => {
+          chat.newChat();
+          closeOnMobile();
+        }}
+        onSelect={(id) => {
+          chat.select(id);
+          closeOnMobile();
+        }}
+        onDelete={chat.remove}
+        onRename={chat.rename}
+        onClearAll={chat.clearAll}
+        onClose={() => setSidebarOpen(false)}
+      />
+      <div className="backdrop" onClick={() => setSidebarOpen(false)} aria-hidden="true" />
+
+      <div className="app">
+        <Header title={chat.active?.title ?? "New chat"} onToggleSidebar={() => setSidebarOpen((o) => !o)} onLock={onLock} />
+
+        <main className="thread" aria-live="polite">
+          <div className="thread-inner">
+            {isEmpty && !chat.isLoading ? (
+              <Welcome onPick={chat.send} disabled={chat.isLoading} />
+            ) : (
+              chat.messages.map((m, i) => (
+                <MessageBubble
+                  key={m.id}
+                  message={m}
+                  onRetry={m.role === "error" && i === chat.messages.length - 1 ? chat.retry : undefined}
+                />
+              ))
+            )}
+
+            {chat.isLoading && (
+              <div className="row" aria-label="Assistant is typing">
+                <div className="avatar" aria-hidden="true">AI</div>
+                <div className="bubble bubble-assistant typing">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+        </main>
+
+        <Composer onSend={chat.send} isLoading={chat.isLoading} focusKey={chat.activeId} />
+      </div>
     </div>
   );
 }

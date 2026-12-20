@@ -8,5 +8,10 @@ venv/
 chroma_db/
 node_modules/
 frontend/dist/
-data/raw/*.pdf
+data/raw/*
+!data/raw/.gitkeep
 .DS_Store
+
+# Deploy index (personal documents removed) is committed on purpose
+!deploy/chroma_db/
+.claude/

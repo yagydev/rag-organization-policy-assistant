@@ -1,0 +1,15 @@
+.venv
+.env
+.env.*
+.git
+.claude
+data
+chroma_db
+deploy/chroma_db/**/*.tmp
+frontend
+ingestion
+scripts
+tests
+**/__pycache__
+*.pyc
+README.md
