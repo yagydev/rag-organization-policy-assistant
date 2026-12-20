@@ -1,17 +1,19 @@
 import logging
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.core.config import settings
 from backend.app.core.logging_config import configure_logging
-from backend.app.services.rate_limiter import enforce_rate_limit
 from backend.app.models.chat import ChatRequest
-from backend.app.rag.retriever import retrieve_context
-from backend.app.rag.generator import generate_answer
 from backend.app.rag.citation_builder import build_citations
-from backend.app.services.security_headers import SecurityHeadersMiddleware
+from backend.app.rag.generator import generate_answer
+from backend.app.rag.retriever import retrieve_context
 from backend.app.services.authentication import AuthenticatedUser, get_current_user
+from backend.app.services.rate_limiter import enforce_rate_limit
+from backend.app.services.security_headers import SecurityHeadersMiddleware
+from backend.app.study import router as study_router
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,7 @@ app = FastAPI(
 )
 
 configure_logging()
+app.include_router(study_router)
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
@@ -29,7 +32,7 @@ app.add_middleware(
     allow_origins=settings.allowed_origins_list,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Study-Key"],
 )
 
 
@@ -40,8 +43,8 @@ def health_check():
 
 @app.get("/api/auth/check")
 def auth_check(
-    _: None = Depends(enforce_rate_limit),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    _: Annotated[None, Depends(enforce_rate_limit)],
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     return {"ok": True}
 
@@ -49,8 +52,8 @@ def auth_check(
 @app.post("/api/chat")
 def chat(
     request: ChatRequest,
-    _: None = Depends(enforce_rate_limit),
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    _: Annotated[None, Depends(enforce_rate_limit)],
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     try:
         result = retrieve_context(
