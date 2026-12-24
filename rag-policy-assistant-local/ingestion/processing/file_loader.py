@@ -34,8 +34,21 @@ def _load_pdf(file_path: Path) -> list[dict]:
 def _load_docx(file_path: Path) -> list[dict]:
     from docx import Document
     doc = Document(str(file_path))
-    # Treat every 30 paragraphs as one "page"
-    all_paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+    # Paragraphs and table rows in the order they appear in the document
+    all_paragraphs = []
+    for block in doc.iter_inner_content():
+        if hasattr(block, "rows"):
+            for row in block.rows:
+                cells, seen = [], set()
+                for cell in row.cells:  # a merged cell is listed once per column it spans
+                    if cell._tc not in seen:
+                        seen.add(cell._tc)
+                        cells.append(cell.text.strip())
+                if any(cells):
+                    all_paragraphs.append(" | ".join(cells))
+        elif block.text.strip():
+            all_paragraphs.append(block.text)
+    # Treat every 30 lines as one "page"
     chunk_size = 30
     pages = []
     for i in range(0, len(all_paragraphs), chunk_size):
@@ -46,9 +59,15 @@ def _load_docx(file_path: Path) -> list[dict]:
 
 def _load_text(file_path: Path) -> list[dict]:
     text = file_path.read_text(encoding="utf-8", errors="ignore")
-    # Split into ~3000 char pages
+    # ~3000 char pages, always cut on a line boundary so code blocks and tables are not torn mid-line
     page_size = 3000
-    pages = []
-    for i in range(0, len(text), page_size):
-        pages.append({"page_number": (i // page_size) + 1, "text": text[i:i + page_size]})
+    pages, current, size = [], [], 0
+    for line in text.splitlines():
+        current.append(line)
+        size += len(line) + 1
+        if size >= page_size:
+            pages.append({"page_number": len(pages) + 1, "text": "\n".join(current)})
+            current, size = [], 0
+    if current:
+        pages.append({"page_number": len(pages) + 1, "text": "\n".join(current)})
     return pages or [{"page_number": 1, "text": ""}]
