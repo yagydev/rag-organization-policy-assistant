@@ -46,6 +46,8 @@ Drop your PDF into `data/raw/`, edit the metadata block at the bottom of `ingest
 python -m ingestion.indexing.uploader
 ```
 
+The run fails if any file fails. Files removed from `data/raw` stay searchable until you prune them: preview with `python -m ingestion.indexing.uploader --prune-preview`, then remove with `--prune`.
+
 ChromaDB creates a `chroma_db/` folder automatically — no setup needed.
 
 ### 4. Frontend
