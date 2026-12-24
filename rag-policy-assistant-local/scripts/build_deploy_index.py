@@ -14,6 +14,8 @@ from pathlib import Path
 
 import chromadb
 
+from ingestion.indexing import active
+
 SOURCE = Path("chroma_db")
 TARGET = Path("deploy/chroma_db")
 COLLECTION = "policy_chunks"
@@ -46,7 +48,7 @@ def redact(text: str) -> tuple[str, int]:
 def main() -> None:
     dry_run = "--dry-run" in sys.argv
 
-    source = chromadb.PersistentClient(path=str(SOURCE)).get_collection(COLLECTION)
+    source = chromadb.PersistentClient(path=str(SOURCE)).get_collection(active.read(SOURCE, COLLECTION)["active"])
     data = source.get(include=["documents", "metadatas", "embeddings"])
 
     keep = [i for i, m in enumerate(data["metadatas"]) if not PERSONAL.search(m["document_name"])]

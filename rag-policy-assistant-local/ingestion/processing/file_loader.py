@@ -1,9 +1,12 @@
 import logging
 from pathlib import Path
 
+from ingestion.processing.ocr import ocr
+
 logger = logging.getLogger(__name__)
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"} | IMAGE_EXTENSIONS
 
 
 def load_file(file_path: Path) -> list[dict]:
@@ -16,6 +19,8 @@ def load_file(file_path: Path) -> list[dict]:
         return _load_docx(file_path)
     elif ext in (".txt", ".md"):
         return _load_text(file_path)
+    elif ext in IMAGE_EXTENSIONS:
+        return ocr(file_path)
     else:
         raise ValueError(f"Unsupported file type: {ext}. Supported: {SUPPORTED_EXTENSIONS}")
 
@@ -23,11 +28,15 @@ def load_file(file_path: Path) -> list[dict]:
 def _load_pdf(file_path: Path) -> list[dict]:
     from pypdf import PdfReader
     reader = PdfReader(str(file_path))
-    pages = []
+    pages, scanned = [], []
     for i, page in enumerate(reader.pages, 1):
         text = page.extract_text() or ""
         if text.strip():
             pages.append({"page_number": i, "text": text})
+        else:
+            scanned.append(i)
+    if scanned:
+        pages = sorted(pages + ocr(file_path, scanned), key=lambda p: p["page_number"])
     return pages
 
 

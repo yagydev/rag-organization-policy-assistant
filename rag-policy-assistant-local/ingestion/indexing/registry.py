@@ -13,6 +13,7 @@ def _now() -> str:
 
 class Registry:
     def __init__(self, path: Path):
+        self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
@@ -31,6 +32,9 @@ class Registry:
 
     def document(self, name: str):
         return self.db.execute("SELECT * FROM documents WHERE name=?", (name,)).fetchone()
+
+    def configs(self) -> set[str]:
+        return {row[0] for row in self.db.execute("SELECT DISTINCT config FROM documents WHERE status='ACTIVE'")}
 
     def start(self, name: str, version: int) -> int:
         with self.db:
