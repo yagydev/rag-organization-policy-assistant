@@ -14,11 +14,17 @@ def retrieve(
 
     query_embedding = generate_query_embedding(query)
 
+    return retrieve_by_vector(query_embedding, top_k)
+
+
+def retrieve_by_vector(query_embedding: list[float], top_k: int = 5) -> list[dict]:
     collection = get_collection()
 
     results = collection.query(
         query_embeddings=[query_embedding],
         n_results=top_k,
+        # chunks still being published (or being replaced) are hidden
+        where={"is_current": "True"},
         include=["documents", "metadatas", "distances"],
     )
 

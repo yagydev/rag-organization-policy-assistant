@@ -1,3 +1,4 @@
+import fcntl
 import logging
 import os
 import sys
@@ -9,8 +10,9 @@ from dotenv import load_dotenv
 
 from ingestion.processing.file_loader import load_file, SUPPORTED_EXTENSIONS
 from ingestion.processing.text_cleaner import clean_text
-from ingestion.chunking.policy_chunker import create_chunks
+from ingestion.chunking.policy_chunker import create_chunks, CHUNK_SIZE, CHUNK_OVERLAP
 from ingestion.embeddings.embedder import generate_embeddings_for_chunks
+from ingestion.indexing.registry import Registry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -19,6 +21,18 @@ load_dotenv(dotenv_path=Path.cwd() / ".env")
 
 CHROMA_PERSIST_PATH = os.getenv("CHROMA_PERSIST_PATH", "./chroma_db")
 CHROMA_COLLECTION_NAME = os.getenv("CHROMA_COLLECTION_NAME", "policy_chunks")
+
+# Raise this when loading, cleaning or chunking changes, so unchanged files are indexed again.
+PIPELINE_VERSION = 1
+
+
+def pipeline_config() -> str:
+    model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
+    return f"{PIPELINE_VERSION}|{CHUNK_SIZE}|{CHUNK_OVERLAP}|{model}"
+
+
+def open_registry() -> Registry:
+    return Registry(Path(CHROMA_PERSIST_PATH) / "ingestion_registry.sqlite")
 
 
 def get_collection():
@@ -34,70 +48,106 @@ def document_id_for(path: Path) -> str:
     return "DOC-" + sha256(path.name.encode()).hexdigest()[:20]
 
 
-def ingest_file(file_path: Path, document_id: str, metadata: dict) -> None:
-    pages = load_file(file_path)
+def live_chunks(collection, name: str, include: list[str]) -> dict:
+    return collection.get(where={"$and": [{"document_name": name}, {"is_current": "True"}]}, include=include)
 
-    cleaned_pages = [
-        {"page_number": p["page_number"], "text": clean_text(p["text"])}
-        for p in pages
-    ]
 
-    chunks = create_chunks(cleaned_pages)
+def ingest_file(file_path: Path, document_id: str, metadata: dict, registry: Registry) -> str:
+    """Publish one file. Returns "indexed", "unchanged" or "adopted".
 
-    if not chunks:
-        raise ValueError("No chunks were created from the file")
-
-    logger.info(f"Created {len(chunks)} chunks")
-
-    embedded_chunks = generate_embeddings_for_chunks(chunks, batch_size=50)
-
-    if len(embedded_chunks) != len(chunks):
-        raise ValueError("Incomplete embedding response")
-
-    logger.info(f"Generated embeddings for {len(embedded_chunks)} chunks")
-
+    New chunks are stored hidden (is_current "False") and only switched on once all are present,
+    so search keeps using the previous version until then.
+    """
+    name = file_path.name
+    content_hash = sha256(file_path.read_bytes()).hexdigest()
+    config = pipeline_config()
     collection = get_collection()
+    row = registry.document(name)
 
-    ids = [f"{file_path.name}::{chunk['chunk_id']}" for chunk in embedded_chunks]
-    embeddings = [chunk["embedding"] for chunk in embedded_chunks]
-    documents = [chunk["text"] for chunk in embedded_chunks]
-    metadatas = [
-        {
-            "chunk_id": chunk["chunk_id"],
-            "document_id": document_id,
-            "document_name": file_path.name,
-            "page_number": chunk["page_number"],
-            "section": chunk["section"],
-            "department": metadata.get("department", ""),
-            "policy_type": metadata.get("policy_type", ""),
-            "version": metadata.get("version", ""),
-            "effective_date": metadata.get("effective_date", ""),
-            "is_current": str(metadata.get("is_current", True)),
-            "access_level": metadata.get("access_level", "Internal Use"),
-        }
-        for chunk in embedded_chunks
-    ]
+    if (row and row["status"] == "ACTIVE" and row["content_hash"] == content_hash and row["config"] == config
+            and len(live_chunks(collection, name, [])["ids"]) == row["chunk_count"]):
+        return "unchanged"
 
-    # Write the new chunks before removing old ones, so a failed write never loses the document.
-    previous = collection.get(where={"document_name": file_path.name}, include=[])["ids"]
-    collection.upsert(
-        ids=ids,
-        embeddings=embeddings,
-        documents=documents,
-        metadatas=metadatas,
-    )
-    stale = sorted(set(previous).difference(ids))
-    if stale:
-        collection.delete(ids=stale)
+    version = 1 if row is None else row["version"] + (row["content_hash"] != content_hash)
 
-    logger.info(f"Uploaded {len(embedded_chunks)} chunks to ChromaDB '{CHROMA_COLLECTION_NAME}'")
+    try:
+        cleaned_pages = [
+            {"page_number": p["page_number"], "text": clean_text(p["text"])}
+            for p in load_file(file_path)
+        ]
+        chunks = create_chunks(cleaned_pages)
+        if not chunks:
+            raise ValueError("No chunks were created from the file")
+    except Exception as error:
+        # an unreadable file is an attempt too, so --status lists it
+        registry.fail(registry.start(name, version), f"{type(error).__name__}: {error}")
+        raise
+
+    if row is None:
+        # Indexed before the registry existed: record it without paying to embed the same text again.
+        existing = live_chunks(collection, name, ["documents", "metadatas"])
+        if (sorted(existing["documents"] or []) == sorted(c["text"] for c in chunks)
+                and all(m.get("document_id") == document_id for m in existing["metadatas"])):
+            registry.publish(name, document_id, 1, content_hash, config, len(chunks))
+            return "adopted"
+
+    job = registry.start(name, version)
+    try:
+        embedded_chunks = generate_embeddings_for_chunks(chunks, batch_size=50)
+
+        if len(embedded_chunks) != len(chunks):
+            raise ValueError("Incomplete embedding response")
+
+        ids = [f"{name}::j{job}::{chunk['chunk_id']}" for chunk in embedded_chunks]
+        metadatas = [
+            {
+                "chunk_id": chunk["chunk_id"],
+                "document_id": document_id,
+                "document_name": name,
+                "page_number": chunk["page_number"],
+                "section": chunk["section"],
+                "department": metadata.get("department", ""),
+                "policy_type": metadata.get("policy_type", ""),
+                "version": str(version),
+                "effective_date": metadata.get("effective_date", ""),
+                "is_current": "False",
+                "access_level": metadata.get("access_level", "Internal Use"),
+            }
+            for chunk in embedded_chunks
+        ]
+        collection.upsert(
+            ids=ids,
+            embeddings=[chunk["embedding"] for chunk in embedded_chunks],
+            documents=[chunk["text"] for chunk in embedded_chunks],
+            metadatas=metadatas,
+        )
+
+        if len(collection.get(ids=ids, include=[])["ids"]) != len(ids):
+            raise RuntimeError("Not every chunk was stored; the previous version stays published")
+
+        previous = collection.get(where={"document_name": name}, include=["metadatas"])
+        old = [(key, meta) for key, meta in zip(previous["ids"], previous["metadatas"]) if key not in set(ids)]
+        # one write switches the new chunks on and the old ones off
+        collection.update(
+            ids=ids + [key for key, _ in old],
+            metadatas=[{**m, "is_current": "True"} for m in metadatas]
+            + [{**m, "is_current": "False"} for _, m in old],
+        )
+        if old:
+            collection.delete(ids=[key for key, _ in old])
+        registry.publish(name, document_id, version, content_hash, config, len(ids), job)
+    except BaseException as error:
+        registry.fail(job, f"{type(error).__name__}: {error}")
+        raise
+
+    return "indexed"
 
 
 def source_files(data_dir: Path) -> list[Path]:
     return sorted(f for f in data_dir.iterdir() if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS)
 
 
-def remove_deleted_files(data_dir: Path, apply: bool = False) -> list[str]:
+def remove_deleted_files(data_dir: Path, apply: bool = False, registry: Registry | None = None) -> list[str]:
     """List indexed documents whose file is gone; delete their chunks only when apply is True."""
     present = {f.name for f in source_files(data_dir)}
     if not present:
@@ -113,54 +163,83 @@ def remove_deleted_files(data_dir: Path, apply: bool = False) -> list[str]:
         logger.info("%s: %s (%d chunks)", "Removing" if apply else "Deleted file still indexed", name, len(ids))
         if apply:
             collection.delete(ids=ids)
+            if registry:
+                registry.mark_deleted(name)
     return sorted(gone)
 
 
-def ingest_all_files(data_dir: Path) -> None:
+def ingest_all_files(data_dir: Path) -> dict[str, int]:
     files = source_files(data_dir)
+    counts = {"indexed": 0, "unchanged": 0, "adopted": 0}
 
     if not files:
         logger.warning(f"No supported files found in {data_dir}. Supported: {SUPPORTED_EXTENSIONS}")
-        return
+        return counts
 
-    logger.info(f"Found {len(files)} file(s) to ingest")
+    logger.info(f"Found {len(files)} file(s) to check")
 
+    registry = open_registry()
     failed = []
-    for i, file_path in enumerate(files, 1):
-        logger.info(f"Ingesting [{i}/{len(files)}]: {file_path.name}")
-        try:
-            ingest_file(
-                file_path,
-                document_id=document_id_for(file_path),
-                metadata={
-                    "department": "General",
-                    "policy_type": "Reference Document",
-                    "version": "1.0",
-                    "effective_date": "2026-01-01",
-                    "is_current": True,
-                    "access_level": "Internal Use",
-                },
-            )
-        except Exception as e:
-            failed.append(file_path.name)
-            logger.error(f"Failed to ingest {file_path.name}: {e}")
+    try:
+        for i, file_path in enumerate(files, 1):
+            try:
+                result = ingest_file(
+                    file_path,
+                    document_id=document_id_for(file_path),
+                    metadata={
+                        "department": "General",
+                        "policy_type": "Reference Document",
+                        "effective_date": "2026-01-01",
+                        "access_level": "Internal Use",
+                    },
+                    registry=registry,
+                )
+                counts[result] += 1
+                if result == "indexed":
+                    logger.info(f"Indexed [{i}/{len(files)}]: {file_path.name}")
+            except Exception as e:
+                failed.append(file_path.name)
+                logger.error(f"Failed to ingest {file_path.name}: {e}")
+    finally:
+        registry.close()
 
+    logger.info("Indexed %(indexed)d, unchanged %(unchanged)d, recorded without re-embedding %(adopted)d", counts)
     if failed:
         raise RuntimeError(f"{len(failed)} of {len(files)} files failed: {', '.join(failed)}")
+    return counts
+
+
+def main(args: list[str]) -> None:
+    if args not in ([], ["--prune-preview"], ["--prune"], ["--status"]):
+        sys.exit("Usage: python -m ingestion.indexing.uploader [--status | --prune-preview | --prune]")
+    data_dir = Path("data/raw")
+    registry = open_registry()
+    # one run at a time: two writers could publish over each other
+    with open(Path(CHROMA_PERSIST_PATH) / "ingestion.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Another ingestion run is in progress")
+        if args == ["--status"]:
+            documents, unfinished = registry.summary()
+            logger.info("Documents: %s", documents or "none recorded yet")
+            for name, status, error in unfinished:
+                logger.info("%s: %s %s", status, name, error or "")
+        elif args:
+            # only looks at what is indexed; nothing is embedded
+            apply = args == ["--prune"]
+            gone = remove_deleted_files(data_dir, apply=apply, registry=registry)
+            logger.info("%d deleted file(s) %s", len(gone), "removed" if apply else "found")
+        else:
+            logger.info(f"Starting ingestion — supported types: {SUPPORTED_EXTENSIONS}")
+            try:
+                ingest_all_files(data_dir)
+            finally:
+                stale = remove_deleted_files(data_dir) if source_files(data_dir) else []
+                if stale:
+                    logger.warning("Run with --prune to remove %d deleted file(s) from the index", len(stale))
+            logger.info("Done. Restart the backend so it reads the new chunks.")
 
 
 if __name__ == "__main__":
-    data_dir = Path("data/raw")
-    if sys.argv[1:] not in ([], ["--prune-preview"], ["--prune"]):
-        sys.exit("Usage: python -m ingestion.indexing.uploader [--prune-preview | --prune]")
-    if sys.argv[1:]:
-        # only looks at what is indexed; nothing is embedded
-        gone = remove_deleted_files(data_dir, apply=sys.argv[1] == "--prune")
-        logger.info("%d deleted file(s) %s", len(gone), "removed" if sys.argv[1] == "--prune" else "found")
-    else:
-        logger.info(f"Starting ingestion — supported types: {SUPPORTED_EXTENSIONS}")
-        ingest_all_files(data_dir)
-        stale = remove_deleted_files(data_dir) if source_files(data_dir) else []
-        if stale:
-            logger.warning("Run with --prune to remove %d deleted file(s) from the index", len(stale))
-        logger.info("Done.")
+    main(sys.argv[1:])
