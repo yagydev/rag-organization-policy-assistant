@@ -60,6 +60,7 @@ def chat(
             query=request.query,
             top_k=5,
             retrieval_k=20,
+            departments=current_user.departments,
         )
 
         answer = generate_answer(
