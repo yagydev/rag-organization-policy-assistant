@@ -202,11 +202,36 @@ def ask(case: dict, answers: bool):
     return final["evaluation"], answer, ranked, final.get("citations") or [], ""
 
 
+def is_rate_limit(error: str) -> bool:
+    return "rate limit" in error.lower()
+
+
+def attempt(case: dict, answers: bool) -> tuple:
+    try:
+        return ask(case, answers)
+    except Exception as exc:  # a provider failure must not hide the rest of the run
+        return None, "", [], [], f"{type(exc).__name__}: {exc}"[:200]
+
+
+def ask_patiently(case: dict, answers: bool, wait: float, retries: int, sleep=time.sleep, tries=attempt) -> tuple:
+    """Ask, and when the provider's per-minute allowance is used up, wait it out and ask the same question again."""
+    result = tries(case, answers)
+    for left in range(retries, 0, -1):
+        if not is_rate_limit(result[4]):
+            break
+        print(f"      rate limited; waiting {wait:.0f}s ({left} retr{'y' if left == 1 else 'ies'} left)", flush=True)
+        sleep(wait)
+        result = tries(case, answers)
+    return result
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Score the Ask AI pipeline")
     parser.add_argument("--answers", action="store_true", help="also generate and review answers (calls the chat model)")
     parser.add_argument("--tag", help="only the cases with this tag")
     parser.add_argument("--pause", type=float, default=2.0, help="seconds between questions, to stay under rate limits")
+    parser.add_argument("--wait", type=float, default=65.0, help="seconds to wait after a rate-limit error before asking again")
+    parser.add_argument("--retries", type=int, default=3, help="times to ask again after a rate-limit error")
     parser.add_argument("--no-save", action="store_true")
     args = parser.parse_args(argv)
     if not QUESTIONS.exists():
@@ -219,10 +244,7 @@ def main(argv: list[str]) -> int:
 
     rows, streak = [], 0
     for number, case in enumerate(cases, 1):
-        try:
-            outcome, answer, ranked, cited, error = ask(case, args.answers)
-        except Exception as exc:  # a provider failure must not hide the rest of the run
-            outcome, answer, ranked, cited, error = None, "", [], [], f"{type(exc).__name__}: {exc}"[:200]
+        outcome, answer, ranked, cited, error = ask_patiently(case, args.answers, args.wait, args.retries)
         row = score(case, outcome, answer, ranked, cited, error)
         rows.append(row)
         ok = row["behaved"] in (True, None) and not row["leaks"] and (row["rank"] is None or row["rank"] > 0)

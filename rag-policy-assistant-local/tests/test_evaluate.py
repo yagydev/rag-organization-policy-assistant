@@ -67,6 +67,32 @@ class ProviderErrorTests(unittest.TestCase):
         self.assertEqual(len(ev.check(report, ev.DEFAULT_THRESHOLDS)), 1)
 
 
+class PatienceTests(unittest.TestCase):
+    LIMITED = (None, "", [], [], "The AI provider reached its rate limit. Wait a minute, then retry.")
+    GOOD = ("reviewed", "answer", ["a.md"], [], "")
+
+    def run_with(self, results, retries=3):
+        calls, naps = iter(results), []
+        got = ev.ask_patiently(CASE, True, 65, retries, sleep=naps.append, tries=lambda c, a: next(calls))
+        return got, naps
+
+    def test_it_waits_out_a_rate_limit_and_asks_again(self):
+        got, naps = self.run_with([self.LIMITED, self.LIMITED, self.GOOD])
+        self.assertEqual(got, self.GOOD)
+        self.assertEqual(naps, [65, 65])
+
+    def test_it_gives_up_after_the_retries_and_returns_the_error(self):
+        got, naps = self.run_with([self.LIMITED] * 4)
+        self.assertTrue(ev.is_rate_limit(got[4]))
+        self.assertEqual(len(naps), 3)
+
+    def test_other_errors_and_good_answers_are_not_retried(self):
+        broken = (None, "", [], [], "ConnectionError: down")
+        for result in (self.GOOD, broken):
+            got, naps = self.run_with([result])
+            self.assertEqual((got, naps), (result, []))
+
+
 class SummaryTests(unittest.TestCase):
     def rows(self):
         refuse = {"question": "x", "expect": [], "tags": ["injection"], "outcome": "blocked"}

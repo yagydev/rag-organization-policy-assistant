@@ -13,6 +13,32 @@ from backend.app import study
 from backend.app.rag import quality
 
 
+class SpellingTest(unittest.TestCase):
+    ROW = {"document_name": "ml.md", "section": "", "score": 0.5,
+           "content": "Fine-tuning is the process of training a pretrained model further on task data. Fine-tuning needs labelled examples."}
+
+    def test_spaces_and_hyphens_do_not_change_a_topic(self):
+        for spelling in ("fine tuning", "fine-tuning", "finetuning"):
+            self.assertTrue(quality.check_draft("Fine-tuning adapts a model.", [self.ROW], spelling), spelling)
+            self.assertEqual(quality.rank([self.ROW], "what is " + spelling, spelling), [self.ROW], spelling)
+        self.assertIsNotNone(quality.direct_quote("finetuning", [{"id": 1, "text": self.ROW["content"]}]))
+
+    def test_a_typo_is_corrected_from_words_the_passages_contain(self):
+        self.assertEqual(quality.correct("finetuing", [self.ROW]), "fine tuning")
+        self.assertEqual(quality.correct("fine tuning", [self.ROW]), "fine tuning")  # already right
+        self.assertEqual(quality.correct("kubernetes", [self.ROW]), "kubernetes")  # nothing close: unchanged
+        self.assertEqual(quality.correct("", [self.ROW]), "")
+
+    def test_correction_leaves_short_or_long_topics_alone(self):
+        self.assertEqual(quality.correct("api", [self.ROW]), "api")
+        self.assertEqual(quality.correct("scrum master role", [self.ROW]), "scrum master role")
+
+    def test_the_corrected_typo_now_passes_the_ranker(self):
+        topic = quality.correct("finetuing", [self.ROW])
+        self.assertEqual(quality.rank([self.ROW], "whats finetuing", topic), [self.ROW])
+        self.assertEqual(quality.rank([self.ROW], "whats finetuing", "finetuing"), [])  # the old behaviour
+
+
 class RankMissesTest(unittest.TestCase):
     """Two real misses from the evaluation: the right document was found but dropped by the ranker."""
 

@@ -276,6 +276,10 @@ def passages(req, departments=()):
     topic = quality.definition(question) if req.mode != "interview" else ""
     search = quality.search_text(topic) if topic else req.search
     vector = generate_query_embedding(search)
+    if topic and not selected:
+        # A typo in the topic ("finetuing") must not hide passages that cover it: spell it as the passages do.
+        candidates = list(retrieve_by_vector(vector, 24, query=search, departments=departments))
+        topic = quality.correct(topic, candidates)
     if selected:
         groups = [
             quality.rank(search_uploads(req, vector, [doc]), question, topic)
@@ -284,7 +288,7 @@ def passages(req, departments=()):
         first = [group[0] for group in groups if group]
         rest = [chunk for group in groups for chunk in group[1:]]
         return first + quality.rank(rest, question, topic, 5 - len(first))
-    results = list(retrieve_by_vector(vector, 24, query=search, departments=departments))
+    results = candidates if topic and not selected else list(retrieve_by_vector(vector, 24, query=search, departments=departments))
     if ids:
         results.extend(search_uploads(req, vector, ids))
     results.extend(app_rows(req))
@@ -335,6 +339,7 @@ def generate(req, results):
     model = req.model or models[0]
     question = focus(req)
     topic = quality.definition(question) if req.mode != "interview" else ""
+    topic = quality.correct(topic, results)
     # Limit provider cost for both passes. Keep one slot per selected document.
     if topic and not req.document:
         results = results[:3]

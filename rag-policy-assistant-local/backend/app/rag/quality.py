@@ -1,6 +1,7 @@
 """Retrieval and answer checks for the Ask AI study endpoint."""
 
 import json
+import difflib
 import re
 import unicodedata
 
@@ -65,6 +66,35 @@ def search_text(topic):
     return HINTS.get(topic, f"{topic} definition core concepts how it works")
 
 
+def condense(text):
+    return re.sub(r"[\s\-_]+", "", normalize(text))
+
+
+def pattern(topic):
+    """Regex source for a topic that ignores spaces and hyphens: fine tuning, fine-tuning, finetuning."""
+    return r"[\s\-_]*".join(re.escape(c) for c in condense(topic))
+
+
+def correct(topic, rows):
+    """Fix a one-word or two-word topic typed with a typo, using only words the retrieved passages contain."""
+    if not topic or len(topic.split()) > 2 or len(condense(topic)) < 6 or topic in HINTS:
+        return topic
+    want = condense(topic)
+    words = []
+    for row in rows[:12]:
+        words += re.findall(r"[^\W\d_]{3,}", normalize(row.get("content") or ""))
+    found = {}
+    for i, word in enumerate(words):
+        found.setdefault(word, word)
+        if i + 1 < len(words):
+            found.setdefault(word + words[i + 1], f"{word} {words[i + 1]}")
+    if want in found:
+        return topic
+    near = [k for k in found if abs(len(k) - len(want)) <= 2]
+    match = difflib.get_close_matches(want, near, n=1, cutoff=0.88)
+    return found[match[0]] if match else topic
+
+
 def definition(question):
     match = DEFINITION.match(question.strip())
     if not match:
@@ -93,7 +123,8 @@ def window(text, topic, limit, question=""):
         return text
     if topic:
         lower = text.casefold()
-        pos = lower.find(topic)
+        found = re.search(pattern(topic), lower)
+        pos = found.start() if found else -1
         if topic == "attention":
             match = re.search(
                 r"\bquer(?:y|ies)\b.{0,90}\bkeys?\b.{0,90}\bvalues?\b", lower, re.DOTALL
@@ -171,7 +202,7 @@ def rank(rows, question, topic, limit=5):
         overlap = len(terms & stems) / max(1, len(terms))
         score = float(row.get("score") or 0)
         if topic:
-            name = re.escape(topic)
+            name = pattern(topic)
             direct = re.search(
                 r"(?<!\w)"
                 + name
@@ -247,7 +278,7 @@ def direct_quote(topic, evidence):
     """Only return verbatim, declarative text that explains the requested term."""
     if not topic:
         return None
-    name = re.escape(topic)
+    name = pattern(topic)
     explanation = re.compile(
         r"(?<!\w)"
         + name
@@ -280,7 +311,7 @@ def direct_quote(topic, evidence):
 def check_draft(answer, rows, topic):
     if unsafe(answer) or not answer.strip():
         return False
-    if topic and (topic not in normalize(answer[:300]) or len(answer.split()) > 230):
+    if topic and (not re.search(pattern(topic), normalize(answer[:300])) or len(answer.split()) > 230):
         return False
     if re.search(
         r"\b(?:guarantees? (?:zero|0%) (?:message |data )?loss|zero (?:message |data )?loss guaranteed)\b",
