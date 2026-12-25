@@ -63,6 +63,19 @@ class CodeTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 authentication.get_current_user(credentials("wrong"))
 
+    def test_open_access_works_only_for_local_origins(self):
+        local = Settings(api_secret_key="full-access-code", open_access=True, allowed_origins="http://localhost:5174,http://127.0.0.1:4173")
+        hosted = Settings(api_secret_key="full-access-code", open_access=True, allowed_origins="http://localhost:5174,https://example.com")
+        off = Settings(api_secret_key="full-access-code", allowed_origins="http://localhost:5174")
+        self.assertTrue(local.open_access_active)
+        self.assertFalse(hosted.open_access_active)
+        self.assertFalse(off.open_access_active)
+        with patch.object(authentication, "settings", local):
+            self.assertIsNone(authentication.get_current_user(None).departments)
+        with patch.object(authentication, "settings", hosted):
+            with self.assertRaises(Exception):
+                authentication.get_current_user(None)
+
     def test_short_codes_are_refused(self):
         with self.assertRaises(ValueError):
             Settings(department_access_codes="abc:Risk").access_codes

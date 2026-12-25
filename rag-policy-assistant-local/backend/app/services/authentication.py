@@ -9,7 +9,7 @@ from backend.app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-security = HTTPBearer()
+security = HTTPBearer(auto_error=False)
 
 
 @dataclass
@@ -19,8 +19,12 @@ class AuthenticatedUser:
 
 
 def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> AuthenticatedUser:
+    if settings.open_access_active:
+        return AuthenticatedUser(departments=None)
+    if credentials is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated.")
     token = credentials.credentials.encode()
 
     if secrets.compare_digest(token, settings.api_secret_key.encode()):
