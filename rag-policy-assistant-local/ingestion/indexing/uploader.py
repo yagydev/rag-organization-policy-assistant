@@ -2,6 +2,7 @@ import fcntl
 import logging
 import os
 import sys
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from ingestion.processing.text_cleaner import clean_text
 from ingestion.chunking.policy_chunker import create_chunks, CHUNK_SIZE, CHUNK_OVERLAP
 from ingestion.embeddings.embedder import generate_embeddings_for_chunks
 from ingestion.indexing.registry import Registry
+from ingestion.indexing import active
 from ingestion.indexing.departments import SHARED, department_for, load_rules
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -32,14 +34,50 @@ def pipeline_config() -> str:
     return f"{PIPELINE_VERSION}|{CHUNK_SIZE}|{CHUNK_OVERLAP}|{model}"
 
 
+TARGET: str | None = None  # set while building a second collection
+
+
+def collection_name() -> str:
+    return TARGET or active.read(CHROMA_PERSIST_PATH, CHROMA_COLLECTION_NAME)["active"]
+
+
+def registry_file() -> Path:
+    return active.registry_path(CHROMA_PERSIST_PATH, collection_name(), CHROMA_COLLECTION_NAME)
+
+
 def open_registry() -> Registry:
-    return Registry(Path(CHROMA_PERSIST_PATH) / "ingestion_registry.sqlite")
+    return Registry(registry_file())
+
+
+class Busy(RuntimeError):
+    pass
+
+
+@contextmanager
+def ingestion_lock():
+    """One writer at a time: two could publish over each other."""
+    Path(CHROMA_PERSIST_PATH).mkdir(parents=True, exist_ok=True)
+    with open(Path(CHROMA_PERSIST_PATH) / "ingestion.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Busy("Another ingestion run is in progress") from None
+        yield
+
+
+def file_metadata(department: str) -> dict:
+    return {
+        "department": department,
+        "policy_type": "Reference Document",
+        "effective_date": "2026-01-01",
+        "access_level": "Internal Use",
+    }
 
 
 def get_collection():
     client = chromadb.PersistentClient(path=CHROMA_PERSIST_PATH)
     return client.get_or_create_collection(
-        name=CHROMA_COLLECTION_NAME,
+        name=collection_name(),
         metadata={"hnsw:space": "cosine"},
     )
 
@@ -199,12 +237,7 @@ def ingest_all_files(data_dir: Path) -> dict[str, int]:
                 result = ingest_file(
                     file_path,
                     document_id=document_id_for(file_path),
-                    metadata={
-                        "department": department,
-                        "policy_type": "Reference Document",
-                        "effective_date": "2026-01-01",
-                        "access_level": "Internal Use",
-                    },
+                    metadata=file_metadata(department),
                     registry=registry,
                 )
                 counts[result] += 1
@@ -217,7 +250,7 @@ def ingest_all_files(data_dir: Path) -> dict[str, int]:
                 logger.error(f"Failed to ingest {file_path.name}: {e}")
     finally:
         if counts["reassigned"]:
-            os.utime(Path(CHROMA_PERSIST_PATH) / "ingestion_registry.sqlite")
+            os.utime(registry.path)
         registry.close()
 
     logger.info("Indexed %(indexed)d, unchanged %(unchanged)d, recorded without re-embedding %(adopted)d, moved department %(reassigned)d", counts)
@@ -231,12 +264,7 @@ def main(args: list[str]) -> None:
         sys.exit("Usage: python -m ingestion.indexing.uploader [--status | --prune-preview | --prune]")
     data_dir = Path("data/raw")
     registry = open_registry()
-    # one run at a time: two writers could publish over each other
-    with open(Path(CHROMA_PERSIST_PATH) / "ingestion.lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            sys.exit("Another ingestion run is in progress")
+    with ingestion_lock():
         if args == ["--status"]:
             documents, unfinished = registry.summary()
             logger.info("Documents: %s", documents or "none recorded yet")
@@ -259,4 +287,7 @@ def main(args: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except Busy as error:
+        sys.exit(str(error))

@@ -1,10 +1,10 @@
 import math
-from pathlib import Path
 
 from backend.app.core.config import settings
 from backend.app.services import keyword
 from backend.app.services.chroma_client import get_collection
 from backend.app.services.openai_client import generate_query_embedding
+from ingestion.indexing import active
 
 # departments: None reads everything; otherwise only these plus the shared one
 SHARED = "General"
@@ -66,7 +66,7 @@ def retrieve_by_vector(
 
     words = keyword.search(
         collection,
-        Path(settings.chroma_persist_path) / "ingestion_registry.sqlite",
+        active.registry_path(settings.chroma_persist_path, collection.name, settings.chroma_collection_name),
         query,
         None if departments is None else {SHARED, *departments},
         top_k,
