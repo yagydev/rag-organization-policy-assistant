@@ -427,31 +427,45 @@ def generate(req, results):
         yield event(error="Could not complete generation and review. Please retry.")
 
 
+def blocked(req):
+    """True for requests that are refused before any search: secrets, instruction overrides, our own keys."""
+    request_text = f"{req.query}\n{req.search}\n{req.question}"
+    return bool(
+        quality.unsafe(request_text)
+        or (len(settings.api_secret_key) >= 8 and settings.api_secret_key in request_text)
+        or any(code in request_text for code in settings.access_codes)
+    )
+
+
+def respond(req, departments):
+    """The whole answer path for one question: guard, search, generate and review.
+
+    Returns the event stream, the ranked passages, the time spent searching and the start time.
+    The route and the evaluation script both call this, so they cannot drift apart.
+    """
+    started = time.perf_counter()
+    if blocked(req):
+        return decline(req, "blocked"), [], 0, started
+    try:
+        results = passages(req, departments)
+    except OpenAIError as exc:
+        raise HTTPException(
+            503, "Source search is temporarily unavailable. Please retry."
+        ) from exc
+    search_ms = int((time.perf_counter() - started) * 1000)
+    events = generate(req, results) if results else decline(req, "insufficient")
+    return events, results, search_ms, started
+
+
 @router.post("/stream")
 def stream(req: Question, user: Annotated[AuthenticatedUser, Depends(get_current_user)]):
     if req.model and req.model not in models:
         raise HTTPException(400, "Unsupported model")
-    started = time.perf_counter()
     departments = getattr(user, "departments", ())
     scope = "full" if departments is None else "limited"
-    hits, search_ms = 0, 0
-    request_text = f"{req.query}\n{req.search}\n{req.question}"
-    if quality.unsafe(request_text) or (
-        len(settings.api_secret_key) >= 8 and settings.api_secret_key in request_text
-    ) or any(code in request_text for code in settings.access_codes):
-        events = decline(req, "blocked")
-    else:
-        try:
-            results = passages(req, departments)
-        except OpenAIError as exc:
-            raise HTTPException(
-                503, "Source search is temporarily unavailable. Please retry."
-            ) from exc
-        search_ms = int((time.perf_counter() - started) * 1000)
-        hits = len(results)
-        events = generate(req, results) if results else decline(req, "insufficient")
+    events, results, search_ms, started = respond(req, departments)
     return StreamingResponse(
-        observe(events, scope, req.mode, hits, search_ms, bool(req.context) and not req.document, started),
+        observe(events, scope, req.mode, len(results), search_ms, bool(req.context) and not req.document, started),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
