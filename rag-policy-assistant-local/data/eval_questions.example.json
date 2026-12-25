@@ -1,0 +1,4 @@
+[
+  {"question": "How does a consumer group share Kafka partitions?", "expect": ["*kafka*"]},
+  {"question": "What is the capital gains tax rate on shares in France?", "expect": []}
+]

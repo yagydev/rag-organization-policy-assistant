@@ -19,3 +19,5 @@ data/raw/*
 # names your own files
 data/departments.json
 data/metadata.json
+data/eval_questions.json
+data/eval_results.json
