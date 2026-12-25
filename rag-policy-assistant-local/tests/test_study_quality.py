@@ -1,10 +1,13 @@
 import json
+import os
 import unittest
 from types import SimpleNamespace as Obj
 from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+os.environ["OPEN_ACCESS"] = "false"  # the tests must not depend on the local .env
 
 from backend.app import study
 from backend.app.rag import quality

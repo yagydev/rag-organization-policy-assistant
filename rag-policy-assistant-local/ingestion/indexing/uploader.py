@@ -84,7 +84,6 @@ class Rules:
         return {
             "department": department_for(path.name, self.departments),
             **file_rules.metadata_for(path, self.metadata),
-            "access_level": "Internal Use",
         }
 
 
@@ -107,7 +106,7 @@ def live_chunks(collection, name: str, include: list[str]) -> dict:
 
 def apply_metadata(collection, name: str, metadata: dict) -> bool:
     """Change who can read a file, its type or its date. Metadata only: nothing is embedded."""
-    wanted = {k: metadata[k] for k in ("department", "policy_type", "effective_date") if k in metadata}
+    wanted = {k: metadata[k] for k in ("department", "policy_type", "effective_date", "access_level") if k in metadata}
     live = live_chunks(collection, name, ["metadatas"])
     if all(m.get(k) == v for m in live["metadatas"] for k, v in wanted.items()):
         return False

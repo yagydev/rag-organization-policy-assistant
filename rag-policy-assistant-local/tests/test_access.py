@@ -7,6 +7,8 @@ from unittest.mock import patch
 for name in ("OPENAI_API_KEY", "GROQ_API_KEY", "API_SECRET_KEY"):
     os.environ.setdefault(name, "test-value")
 
+os.environ["OPEN_ACCESS"] = "false"  # the tests must not depend on the local .env
+
 import chromadb
 
 from backend.app.core.config import Settings
@@ -28,7 +30,8 @@ class RetrievalTests(unittest.TestCase):
         ]
         self.collection.add(
             ids=[r[0] for r in rows], documents=[r[3] for r in rows], embeddings=[r[4] for r in rows],
-            metadatas=[{"department": r[1], "is_current": r[2], "document_name": r[0]} for r in rows])
+            metadatas=[{"department": r[1], "is_current": r[2], "document_name": r[0],
+                        "access_level": "Internal Use"} for r in rows])
         for target, value in ((retrieval, lambda: self.collection),):
             patcher = patch.object(target, "get_collection", value)
             patcher.start()
@@ -46,6 +49,16 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(self.names(), ["general"])
         self.assertEqual(set(self.names(query="XQ17", departments={"Compliance"})), {"general", "kyc"})
         self.assertEqual(set(self.names(query="XQ17", departments=None)), {"general", "kyc"})
+
+    def test_a_restricted_level_is_readable_only_with_the_full_code(self):
+        self.collection.add(ids=["board"], documents=["board only XQ17 minutes"], embeddings=[[0.9, 0.1]],
+                            metadatas=[{"department": "General", "is_current": "True", "document_name": "board",
+                                        "access_level": "Restricted"}])
+        # "board" is in the General department, which every limited code reads, but it is Restricted
+        for departments in ((), frozenset({"Compliance"})):
+            for query in ("", "XQ17 board minutes"):  # vector search, then vector plus keyword search
+                self.assertNotIn("board", self.names(query=query, departments=departments))
+        self.assertIn("board", self.names(query="XQ17 board minutes", departments=None))
 
     def test_an_exact_term_lifts_a_chunk_that_vectors_rank_last(self):
         self.assertEqual(self.names(departments=None), ["general", "kyc"])
