@@ -1,6 +1,9 @@
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import MermaidDiagram from "./MermaidDiagram";
 import Sources from "./Sources";
 import type { Message } from "../types";
 
@@ -53,12 +56,20 @@ export default function MessageBubble({ message, onRetry }: Props) {
         <div className="bubble bubble-assistant markdown">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
+            rehypePlugins={[rehypeRaw, rehypeSanitize]}
             components={{
               table: ({ children }) => (
                 <div className="table-wrap">
                   <table>{children}</table>
                 </div>
               ),
+              pre: ({ children }) => {
+                const el = (Array.isArray(children) ? children[0] : children) as { props?: { className?: string; children?: unknown } } | undefined;
+                if (el?.props?.className && /language-mermaid/.test(el.props.className)) {
+                  return <MermaidDiagram code={String(el.props.children ?? "").replace(/\n$/, "")} />;
+                }
+                return <pre>{children}</pre>;
+              },
               a: ({ children, href }) => (
                 <a href={href} target="_blank" rel="noopener noreferrer">
                   {children}

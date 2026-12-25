@@ -82,6 +82,17 @@
   background: var(--ok);
 }
 
+.status-pending .status-dot {
+  animation: pulse 1.2s ease-in-out infinite;
+  background: #d9a441;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
 .status-down .status-dot {
   background: var(--danger);
 }
@@ -336,10 +347,16 @@
 
 .markdown th,
 .markdown td {
+  overflow-wrap: break-word;
   padding: 8px 12px;
   text-align: left;
   vertical-align: top;
   border-bottom: 1px solid var(--border);
+}
+
+.markdown th:first-child,
+.markdown td:first-child {
+  min-width: 7.5rem;
 }
 
 .markdown th {
@@ -878,4 +895,65 @@
 .gate-submit:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* Mermaid diagrams */
+.diagram {
+  position: relative;
+  margin: 10px 0;
+  padding: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.diagram-loading {
+  color: var(--text-soft);
+  font-size: 0.85rem;
+}
+
+.diagram-svg svg {
+  display: block;
+  height: auto;
+  margin: 0 auto;
+}
+
+.diagram-expand {
+  position: sticky;
+  top: 0;
+  left: 100%;
+  float: right;
+  z-index: 1;
+}
+
+.diagram-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  padding: 48px 16px 16px;
+  overflow: auto;
+  background: rgba(0, 0, 0, 0.78);
+}
+
+.diagram-overlay-body {
+  width: max-content;
+  min-width: min(100%, 900px);
+  margin: 0 auto;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.diagram-overlay-body svg {
+  max-width: none !important;
+  height: auto;
+}
+
+.diagram-close {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 51;
+  background: var(--surface);
 }

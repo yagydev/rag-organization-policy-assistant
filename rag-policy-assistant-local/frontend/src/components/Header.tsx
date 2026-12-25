@@ -9,6 +9,16 @@ interface Props {
 
 export default function Header({ title, onToggleSidebar, onLock }: Props) {
   const [online, setOnline] = useState<boolean | null>(null);
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    if (online !== null) {
+      setSlow(false);
+      return;
+    }
+    const t = setTimeout(() => setSlow(true), 3000);
+    return () => clearTimeout(t);
+  }, [online]);
 
   useEffect(() => {
     let active = true;
@@ -24,7 +34,7 @@ export default function Header({ title, onToggleSidebar, onLock }: Props) {
     };
   }, []);
 
-  const status = online === null ? "Connecting" : online ? "Online" : "Offline";
+  const status = online === null ? (slow ? "Waking up server, up to a minute..." : "Connecting") : online ? "Online" : "Offline";
 
   return (
     <header className="header">
