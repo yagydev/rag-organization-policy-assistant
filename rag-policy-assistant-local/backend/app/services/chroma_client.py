@@ -14,7 +14,7 @@ _stamp = active.stamp(settings.chroma_persist_path, settings.chroma_collection_n
 _reload = threading.Lock()
 
 
-def get_collection() -> Collection:
+def get_collection(name: str | None = None) -> Collection:
     global _client, _stamp
     with _reload:
         stamp = active.stamp(settings.chroma_persist_path, settings.chroma_collection_name)
@@ -23,7 +23,7 @@ def get_collection() -> Collection:
             SharedSystemClient.clear_system_cache()
             _client = chromadb.PersistentClient(path=settings.chroma_persist_path)
             _stamp = stamp
-    name = active.read(settings.chroma_persist_path, settings.chroma_collection_name)["active"]
+    name = name or active.read(settings.chroma_persist_path, settings.chroma_collection_name)["active"]
     return _client.get_or_create_collection(
         name=name,
         metadata={"hnsw:space": "cosine"},

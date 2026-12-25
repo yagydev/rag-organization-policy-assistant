@@ -18,3 +18,4 @@ data/raw/*
 
 # names your own files
 data/departments.json
+data/metadata.json
