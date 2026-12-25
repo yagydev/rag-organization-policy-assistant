@@ -6,14 +6,84 @@ from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import MagicMock, patch
 
+import chromadb
 from docx import Document
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from openai import OpenAIError
 
 from backend.app import study
+from backend.app.rag import upload_index
 
 
 class StudyTest(unittest.TestCase):
+    def setUp(self):
+        # Run the real vector database locally with deterministic test embeddings.
+        client = chromadb.EphemeralClient()
+
+        def collection(workspace):
+            return client.get_or_create_collection(
+                "test-" + workspace, metadata={"hnsw:space": "cosine"}
+            )
+
+        self.collection = collection
+
+        def vectors(texts):
+            return [[1.0, 0.0] if "refund" in text else [0.0, 1.0] for text in texts]
+
+        self.embeddings = self.enterContext(
+            patch.object(upload_index, "embed", side_effect=vectors)
+        )
+        self.enterContext(
+            patch.object(upload_index, "get_upload_collection", side_effect=collection)
+        )
+        self.enterContext(
+            patch.object(study, "get_upload_collection", side_effect=collection)
+        )
+        self.enterContext(
+            patch.object(study, "generate_query_embedding", return_value=[1.0, 0.0])
+        )
+        self.enterContext(
+            patch.object(
+                study,
+                "retrieve_by_vector",
+                return_value=[
+                    {
+                        "document_name": "shared",
+                        "content": "General returns",
+                        "score": 0.3,
+                    }
+                ],
+            )
+        )
+
+    def test_private_search_and_delete(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(study, "DATA", Path(tmp)),
+        ):
+            question = study.Question(
+                key="c" * 64, query="money back", search="money back"
+            )
+            other = study.Question(
+                key="d" * 64, query="money back", search="money back"
+            )
+            doc = "doc-" + "3" * 64
+            upload_index.index(
+                question, doc, "policy.txt", ["unrelated " * 200 + "refund allowed"]
+            )
+            upload_index.index(question, doc, "policy.txt", ["refund allowed"])
+            self.assertEqual(self.embeddings.call_count, 1)
+            self.assertIn("refund", study.passages(question)[0]["content"])
+            self.assertEqual(study.passages(other)[0]["document_name"], "shared")
+            study.remove(study.Item(key=question.key, id=doc))
+            self.assertEqual(self.collection(question.path.stem).count(), 0)
+            self.assertEqual(study.passages(question)[0]["document_name"], "shared")
+            self.embeddings.side_effect = OpenAIError("offline")
+            with self.assertRaises(study.HTTPException):
+                upload_index.index(question, doc, "policy.txt", ["refund allowed"])
+            self.assertFalse(study.listing(question)["items"])
+
     def test_browser_scope_and_generation(self):
         app = FastAPI()
         app.include_router(study.router)
@@ -49,7 +119,9 @@ class StudyTest(unittest.TestCase):
             doc = Document()
             doc.add_paragraph("refund policy")
             doc.save(buf)
+            ids = []
             for filename, data in [
+                ("memo.txt", b"refund policy terms"),
                 ("test.md", b"refund policy"),
                 ("test.docx", buf.getvalue()),
             ]:
@@ -59,7 +131,25 @@ class StudyTest(unittest.TestCase):
                     content=data,
                 )
                 item = response.json()["id"]
+                ids.append(item)
                 self.assertEqual(post("load", key=other, id=item).status_code, 404)
+            combined = ",".join(ids)
+            self.assertEqual(
+                post(
+                    "stream",
+                    query="refund",
+                    search="refund",
+                    document=combined,
+                    key=other,
+                ).status_code,
+                404,
+            )
+            self.assertEqual(
+                post(
+                    "stream", query="q", search="q", document=",".join(ids * 2)
+                ).status_code,
+                422,
+            )
             mock = MagicMock()
             mock.__enter__.return_value = iter(
                 [
@@ -70,13 +160,40 @@ class StudyTest(unittest.TestCase):
                 ]
             )
             with patch.object(
-                study.groq_client.chat.completions, "create", return_value=mock
+                study.groq_client.chat.completions,
+                "create",
+                side_effect=[
+                    mock,
+                    Obj(
+                        choices=[
+                            Obj(
+                                message=Obj(
+                                    content=json.dumps(
+                                        {
+                                            "relevant": True,
+                                            "grounded": True,
+                                            "safe": True,
+                                            "sources": [1, 2, 3],
+                                        }
+                                    )
+                                )
+                            )
+                        ],
+                        usage=Obj(prompt_tokens=4, completion_tokens=2),
+                    ),
+                ],
             ):
-                resp = post("stream", query="refund", search="refund", document=item)
+                resp = post(
+                    "stream", query="refund", search="refund", document=combined
+                )
                 parts = [json.loads(line) for line in resp.iter_lines()]
-                self.assertEqual(parts[0]["delta"], "answer")
-                self.assertEqual(parts[1]["usage"]["output"], 5)
-                self.assertIn("refund policy", parts[1]["citations"][0]["excerpt"])
+                self.assertEqual(
+                    {c["document_name"] for c in parts[-1]["citations"]},
+                    {"memo.txt", "test.md", "test.docx"},
+                )
+                self.assertEqual(parts[-2]["delta"], "answer")
+                self.assertEqual(parts[-1]["usage"]["output"], 7)
+                self.assertIn("refund policy", parts[-1]["citations"][0]["excerpt"])
                 self.assertEqual(
                     post("stream", query="q", search="q", model="bad").status_code, 400
                 )

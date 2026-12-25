@@ -28,3 +28,10 @@ def get_collection() -> Collection:
         name=name,
         metadata={"hnsw:space": "cosine"},
     )
+
+
+def get_upload_collection(workspace: str) -> Collection:
+    """Only pass the server-derived digest, never a filename or a raw browser key."""
+    return _client.get_or_create_collection(
+        name=f"ask-{workspace}", metadata={"hnsw:space": "cosine"}
+    )

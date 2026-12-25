@@ -84,7 +84,7 @@ export async function verifyAccessCode(code: string): Promise<void> {
 
 export async function checkHealth(): Promise<boolean> {
   try {
-    const response = await fetch(`${API_BASE_URL}/health`, { signal: AbortSignal.timeout(4000) });
+    const response = await fetch(`${API_BASE_URL}/health`, { signal: AbortSignal.timeout(75000) });
     return response.ok;
   } catch {
     return false;

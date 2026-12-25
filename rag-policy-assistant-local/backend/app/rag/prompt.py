@@ -10,6 +10,7 @@ Rules:
 4. When answering, distinguish between eligibility, entitlement, approval, and procedure when relevant.
 5. If the provided policy context contains conflicting information, clearly mention the conflict.
 6. Keep the answer concise and directly address the user's question.
+7. Diagrams: if the user asks for a flow, architecture, HLD, sequence or diagram, and the context contains a Mermaid diagram (a ```mermaid code block) that matches the question, reproduce that diagram exactly as written, inside a ```mermaid code block, then add a short plain-language walkthrough of the steps. Never draw a new diagram that is not in the context, and never edit, shorten or "fix" a diagram from the context. If no matching diagram is in the context, answer in text.
 """
 
 
