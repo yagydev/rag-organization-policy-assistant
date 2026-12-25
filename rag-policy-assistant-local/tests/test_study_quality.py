@@ -13,6 +13,31 @@ from backend.app import study
 from backend.app.rag import quality
 
 
+class RankMissesTest(unittest.TestCase):
+    """Two real misses from the evaluation: the right document was found but dropped by the ranker."""
+
+    def test_stem_joins_word_forms(self):
+        self.assertEqual({quality.stem(w) for w in ("limiter", "limiting", "limits", "limit")}, {"limit"})
+        self.assertEqual(quality.stem("api"), "api")
+
+    def test_a_two_word_topic_mentioned_once_is_enough(self):
+        row = {"document_name": "agile.docx", "section": "NOTES", "score": 0.5,
+               "content": "The ScrumMaster also organizes the Scrum ceremonies. Daily standup runs each morning."}
+        self.assertEqual(quality.rank([row], "What are the Scrum ceremonies?", "scrum ceremonies"), [row])
+
+    def test_a_single_word_topic_mentioned_once_still_needs_more_support(self):
+        row = {"document_name": "notes.docx", "section": "", "score": 0.5, "content": "We once saw a kafka outage."}
+        self.assertEqual(quality.rank([row], "What is kafka?", "kafka"), [])
+
+    def test_filler_words_do_not_outweigh_the_subject(self):
+        generic = {"document_name": "general.md", "section": "", "score": 0.40,
+                   "content": "Would you design it this way? You would design a service first."}
+        on_topic = {"document_name": "limits.md", "section": "", "score": 0.36,
+                    "content": "A rate limiting layer rejects calls above a quota per client."}
+        best = quality.rank([generic, on_topic], "How would you design a rate limiter?", "")[0]
+        self.assertEqual(best["document_name"], "limits.md")
+
+
 class QualityTest(unittest.TestCase):
     def test_shorthand_and_ml_meanings(self):
         for raw, topic in [
