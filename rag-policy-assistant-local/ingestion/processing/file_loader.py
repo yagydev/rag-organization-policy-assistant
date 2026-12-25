@@ -2,11 +2,12 @@ import logging
 from pathlib import Path
 
 from ingestion.processing.ocr import ocr
+from ingestion.processing.tabular import LOADERS
 
 logger = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"} | IMAGE_EXTENSIONS
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"} | IMAGE_EXTENSIONS | set(LOADERS)
 
 
 def load_file(file_path: Path) -> list[dict]:
@@ -21,6 +22,8 @@ def load_file(file_path: Path) -> list[dict]:
         return _load_text(file_path)
     elif ext in IMAGE_EXTENSIONS:
         return ocr(file_path)
+    elif ext in LOADERS:
+        return LOADERS[ext](file_path)
     else:
         raise ValueError(f"Unsupported file type: {ext}. Supported: {SUPPORTED_EXTENSIONS}")
 

@@ -48,7 +48,13 @@ python -m ingestion.indexing.uploader
 
 Unchanged files are skipped, a changed file gets a new version, and search keeps the previous version until the new one is complete. `--status` shows what is published and any unfinished file. The run fails if any file fails. Files removed from `data/raw` stay searchable until you prune them: preview with `python -m ingestion.indexing.uploader --prune-preview`, then remove with `--prune`.
 
-`python -m ingestion.indexing.worker` watches `data/raw` and indexes changes, retrying failures with backoff and keeping files that still fail as dead-letter entries (`--status`, `--retry-dead`). `python -m ingestion.indexing.bluegreen build` rebuilds into a second collection; `switch NAME` makes it live and `rollback` returns. Scanned PDF pages and PNG/JPEG files are read with on-device OCR (macOS only).
+`python -m ingestion.indexing.worker` watches `data/raw`: it indexes changes, removes files that stay deleted (but not a mass disappearance), retries failures with backoff and keeps files that still fail as dead-letter entries (`--status`, `--retry-dead`).
+
+Formats: PDF, Word, Excel, CSV, SQLite, HTML, text, Markdown and PNG/JPEG (on-device OCR, macOS only). Policy type and effective date come from `data/metadata.json` (`{"*kyc*": {"policy_type": "KYC", "effective_date": "2026-04-01"}}`) or `key: value` front matter; unknown dates stay empty.
+
+Embeddings are saved after every batch, so a failed file resumes where it stopped. `INGESTION_TOKENS_PER_MINUTE` limits the pace.
+
+Blue-green: `python -m ingestion.indexing.bluegreen build`, then `shadow on`, `canary 10`, `switch`, `rollback`, `retire`. While a candidate or previous collection exists, changes are written to it too.
 
 To restrict files to a department, list filename patterns in `data/departments.json`, for example `{"Compliance": ["*kyc*"]}`, run ingestion, and add a limited code to `DEPARTMENT_ACCESS_CODES`. Unmatched files are `General`. `API_SECRET_KEY` reads everything. Search merges vector and keyword results.
 

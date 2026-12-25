@@ -70,7 +70,7 @@ class IngestionTests(unittest.TestCase):
     def test_department_change_needs_no_new_embeddings(self):
         uploader.ingest_all_files(self.root)
         (self.root.parent / "departments.json").write_text('{"Risk": ["b.*"]}')
-        self.assertEqual(uploader.ingest_all_files(self.root)["reassigned"], 1)
+        self.assertEqual(uploader.ingest_all_files(self.root)["updated"], 1)
         self.assertEqual(self.collection.get()["metadatas"][0]["department"], "Risk")
         self.assertEqual(self.embed.call_count, 1)
 

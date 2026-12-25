@@ -16,6 +16,7 @@ from ingestion.embeddings.embedder import generate_embeddings_for_chunks
 from ingestion.indexing.registry import Registry
 from ingestion.indexing import active
 from ingestion.indexing.departments import SHARED, department_for, load_rules
+from ingestion.indexing import metadata as file_rules
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -29,9 +30,14 @@ CHROMA_COLLECTION_NAME = os.getenv("CHROMA_COLLECTION_NAME", "policy_chunks")
 PIPELINE_VERSION = 1
 
 
+def embedding_model(name: str | None = None) -> str:
+    """A collection keeps the model it was built with; mixing models would break search."""
+    models = active.read(CHROMA_PERSIST_PATH, CHROMA_COLLECTION_NAME)["models"]
+    return models.get(name or collection_name()) or os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
+
+
 def pipeline_config() -> str:
-    model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
-    return f"{PIPELINE_VERSION}|{CHUNK_SIZE}|{CHUNK_OVERLAP}|{model}"
+    return f"{PIPELINE_VERSION}|{CHUNK_SIZE}|{CHUNK_OVERLAP}|{embedding_model()}"
 
 
 TARGET: str | None = None  # set while building a second collection
@@ -65,13 +71,21 @@ def ingestion_lock():
         yield
 
 
-def file_metadata(department: str) -> dict:
-    return {
-        "department": department,
-        "policy_type": "Reference Document",
-        "effective_date": "2026-01-01",
-        "access_level": "Internal Use",
-    }
+class Rules:
+    """The optional department and metadata files beside the source folder."""
+
+    FILES = ("departments.json", "metadata.json")
+
+    def __init__(self, data_dir: Path):
+        self.departments = load_rules(data_dir.parent / "departments.json")
+        self.metadata = file_rules.load_rules(data_dir.parent / "metadata.json")
+
+    def for_file(self, path: Path) -> dict:
+        return {
+            "department": department_for(path.name, self.departments),
+            **file_rules.metadata_for(path, self.metadata),
+            "access_level": "Internal Use",
+        }
 
 
 def get_collection():
@@ -91,12 +105,13 @@ def live_chunks(collection, name: str, include: list[str]) -> dict:
     return collection.get(where={"$and": [{"document_name": name}, {"is_current": "True"}]}, include=include)
 
 
-def assign_department(collection, name: str, department: str) -> bool:
-    """Change who can read an already indexed file. Metadata only: nothing is embedded."""
+def apply_metadata(collection, name: str, metadata: dict) -> bool:
+    """Change who can read a file, its type or its date. Metadata only: nothing is embedded."""
+    wanted = {k: metadata[k] for k in ("department", "policy_type", "effective_date") if k in metadata}
     live = live_chunks(collection, name, ["metadatas"])
-    if all(m.get("department") == department for m in live["metadatas"]):
+    if all(m.get(k) == v for m in live["metadatas"] for k, v in wanted.items()):
         return False
-    collection.update(ids=live["ids"], metadatas=[{**m, "department": department} for m in live["metadatas"]])
+    collection.update(ids=live["ids"], metadatas=[{**m, **wanted} for m in live["metadatas"]])
     return True
 
 
@@ -114,7 +129,7 @@ def ingest_file(file_path: Path, document_id: str, metadata: dict, registry: Reg
 
     if (row and row["status"] == "ACTIVE" and row["content_hash"] == content_hash and row["config"] == config
             and len(live_chunks(collection, name, [])["ids"]) == row["chunk_count"]):
-        return "reassigned" if assign_department(collection, name, metadata.get("department", SHARED)) else "unchanged"
+        return "updated" if apply_metadata(collection, name, metadata) else "unchanged"
 
     version = 1 if row is None else row["version"] + (row["content_hash"] != content_hash)
 
@@ -136,13 +151,13 @@ def ingest_file(file_path: Path, document_id: str, metadata: dict, registry: Reg
         existing = live_chunks(collection, name, ["documents", "metadatas"])
         if (sorted(existing["documents"] or []) == sorted(c["text"] for c in chunks)
                 and all(m.get("document_id") == document_id for m in existing["metadatas"])):
-            assign_department(collection, name, metadata.get("department", SHARED))
+            apply_metadata(collection, name, metadata)
             registry.publish(name, document_id, 1, content_hash, config, len(chunks))
             return "adopted"
 
     job = registry.start(name, version)
     try:
-        embedded_chunks = generate_embeddings_for_chunks(chunks, batch_size=50)
+        embedded_chunks = generate_embeddings_for_chunks(chunks, batch_size=50, model=embedding_model())
 
         if len(embedded_chunks) != len(chunks):
             raise ValueError("Incomplete embedding response")
@@ -196,7 +211,8 @@ def source_files(data_dir: Path) -> list[Path]:
     return sorted(f for f in data_dir.iterdir() if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS)
 
 
-def remove_deleted_files(data_dir: Path, apply: bool = False, registry: Registry | None = None) -> list[str]:
+def remove_deleted_files(data_dir: Path, apply: bool = False, registry: Registry | None = None,
+                         only: set[str] | None = None) -> list[str]:
     """List indexed documents whose file is gone; delete their chunks only when apply is True."""
     present = {f.name for f in source_files(data_dir)}
     if not present:
@@ -206,7 +222,7 @@ def remove_deleted_files(data_dir: Path, apply: bool = False, registry: Registry
     gone: dict[str, list[str]] = {}
     for chunk_id, meta in zip(records["ids"], records["metadatas"]):
         name = (meta or {}).get("document_name")
-        if name and name not in present:
+        if name and name not in present and (only is None or name in only):
             gone.setdefault(name, []).append(chunk_id)
     for name, ids in sorted(gone.items()):
         logger.info("%s: %s (%d chunks)", "Removing" if apply else "Deleted file still indexed", name, len(ids))
@@ -217,45 +233,84 @@ def remove_deleted_files(data_dir: Path, apply: bool = False, registry: Registry
     return sorted(gone)
 
 
-def ingest_all_files(data_dir: Path) -> dict[str, int]:
+@contextmanager
+def target(name: str):
+    global TARGET
+    before, TARGET = TARGET, name
+    try:
+        yield
+    finally:
+        TARGET = before
+
+
+def mirrors() -> list[str]:
+    """Empty while a build is in progress: that run writes only its own collection."""
+    if TARGET:
+        return []
+    return active.mirrors(active.read(CHROMA_PERSIST_PATH, CHROMA_COLLECTION_NAME))
+
+
+def prune(data_dir: Path) -> list[str]:
+    """Remove deleted files from the live collection and every mirror."""
+    gone: set[str] = set()
+    for name in [collection_name(), *mirrors()]:
+        with target(name):
+            registry = open_registry()
+            try:
+                gone.update(remove_deleted_files(data_dir, apply=True, registry=registry))
+                os.utime(registry.path)
+            finally:
+                registry.close()
+    return sorted(gone)
+
+
+def _ingest_folder(data_dir: Path) -> tuple[dict[str, int], list[str]]:
     files = source_files(data_dir)
-    counts = {"indexed": 0, "unchanged": 0, "adopted": 0, "reassigned": 0}
-    rules = load_rules(data_dir.parent / "departments.json")
+    counts = {"indexed": 0, "unchanged": 0, "adopted": 0, "updated": 0}
+    failed: list[str] = []
+    rules = Rules(data_dir)
 
     if not files:
         logger.warning(f"No supported files found in {data_dir}. Supported: {SUPPORTED_EXTENSIONS}")
-        return counts
+        return counts, failed
 
-    logger.info(f"Found {len(files)} file(s) to check")
+    logger.info(f"Found {len(files)} file(s) to check in {collection_name()}")
 
     registry = open_registry()
-    failed = []
     try:
         for i, file_path in enumerate(files, 1):
             try:
-                department = department_for(file_path.name, rules)
                 result = ingest_file(
                     file_path,
                     document_id=document_id_for(file_path),
-                    metadata=file_metadata(department),
+                    metadata=rules.for_file(file_path),
                     registry=registry,
                 )
                 counts[result] += 1
-                if result == "indexed":
-                    logger.info(f"Indexed [{i}/{len(files)}]: {file_path.name}")
-                elif result == "reassigned":
-                    logger.info(f"Now {department}: {file_path.name}")
+                if result in ("indexed", "updated"):
+                    logger.info(f"{result.title()} [{i}/{len(files)}]: {file_path.name}")
             except Exception as e:
                 failed.append(file_path.name)
                 logger.error(f"Failed to ingest {file_path.name}: {e}")
     finally:
-        if counts["reassigned"]:
+        if counts["updated"]:
             os.utime(registry.path)
         registry.close()
 
-    logger.info("Indexed %(indexed)d, unchanged %(unchanged)d, recorded without re-embedding %(adopted)d, moved department %(reassigned)d", counts)
+    logger.info("Indexed %(indexed)d, unchanged %(unchanged)d, recorded without re-embedding %(adopted)d, metadata updated %(updated)d", counts)
+    return counts, failed
+
+
+def ingest_all_files(data_dir: Path) -> dict[str, int]:
+    counts, failed = _ingest_folder(data_dir)
+    total = len(source_files(data_dir))
+    for name in mirrors():
+        with target(name):
+            _, behind = _ingest_folder(data_dir)
+            if behind:
+                logger.warning("%s is behind on %d file(s)", name, len(behind))
     if failed:
-        raise RuntimeError(f"{len(failed)} of {len(files)} files failed: {', '.join(failed)}")
+        raise RuntimeError(f"{len(failed)} of {total} files failed: {', '.join(failed)}")
     return counts
 
 
@@ -273,7 +328,7 @@ def main(args: list[str]) -> None:
         elif args:
             # only looks at what is indexed; nothing is embedded
             apply = args == ["--prune"]
-            gone = remove_deleted_files(data_dir, apply=apply, registry=registry)
+            gone = prune(data_dir) if apply else remove_deleted_files(data_dir)
             logger.info("%d deleted file(s) %s", len(gone), "removed" if apply else "found")
         else:
             logger.info(f"Starting ingestion — supported types: {SUPPORTED_EXTENSIONS}")

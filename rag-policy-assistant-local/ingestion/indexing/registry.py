@@ -36,6 +36,9 @@ class Registry:
     def configs(self) -> set[str]:
         return {row[0] for row in self.db.execute("SELECT DISTINCT config FROM documents WHERE status='ACTIVE'")}
 
+    def published(self) -> dict[str, str]:
+        return dict(self.db.execute("SELECT name, content_hash FROM documents WHERE status='ACTIVE'").fetchall())
+
     def start(self, name: str, version: int) -> int:
         with self.db:
             return self.db.execute(

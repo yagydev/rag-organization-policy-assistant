@@ -1,3 +1,4 @@
+import logging
 import math
 
 from backend.app.core.config import settings
@@ -5,6 +6,8 @@ from backend.app.services import keyword
 from backend.app.services.chroma_client import get_collection
 from backend.app.services.openai_client import generate_query_embedding
 from ingestion.indexing import active
+
+logger = logging.getLogger(__name__)
 
 # departments: None reads everything; otherwise only these plus the shared one
 SHARED = "General"
@@ -38,14 +41,44 @@ def retrieve(
     return retrieve_by_vector(query_embedding, top_k, query=query, departments=departments)
 
 
+def _pointer() -> dict:
+    return active.read(settings.chroma_persist_path, settings.chroma_collection_name)
+
+
+def _search(collection, model: str | None, query_embedding, top_k, query, departments) -> list[dict]:
+    """Search one collection, embedding the question again if it was built with another model."""
+    if query and model and model != settings.openai_embedding_model:
+        query_embedding = generate_query_embedding(query, model)
+    return _search_collection(collection, query_embedding, top_k, query, departments)
+
+
 def retrieve_by_vector(
     query_embedding: list[float], top_k: int = 5, query: str = "", departments=()
 ) -> list[dict]:
-    """Vector search, merged with keyword search when the query text is given.
+    """Search the live collection, or the candidate for its canary share of questions.
 
     Without departments only shared documents are returned.
     """
-    collection = get_collection()
+    pointer = _pointer()
+    live, candidate = pointer["active"], pointer["candidate"]
+    canary = bool(candidate and query and active.in_canary(query, pointer["canary"]))
+    collection = get_collection(candidate) if canary else get_collection()
+    rows = _search(collection, pointer["models"].get(candidate if canary else live),
+                   query_embedding, top_k, query, departments)
+    if candidate and pointer["shadow"] and query and not canary:
+        try:
+            other = _search(get_collection(candidate), pointer["models"].get(candidate),
+                            query_embedding, top_k, query, departments)
+            keys = lambda found: {(r["document_id"], r["content"]) for r in found[:5]}
+            # counts only: questions and passages are not logged
+            logger.info("shadow overlap %d of %d", len(keys(rows) & keys(other)), len(keys(rows)))
+        except Exception:
+            logger.exception("Shadow search failed")  # never affects the answer
+    return rows
+
+
+def _search_collection(collection, query_embedding, top_k: int, query: str, departments) -> list[dict]:
+    """Vector search, merged with keyword search when the query text is given."""
     where = _visible(departments)
 
     results = collection.query(

@@ -1,14 +1,19 @@
-"""Rebuild into a second collection while the live one keeps serving, then switch.
+"""Rebuild into a second collection while the live one keeps serving, then move over in steps.
 
-    python -m ingestion.indexing.bluegreen build          # embeds every file again
-    python -m ingestion.indexing.bluegreen switch NAME
+    python -m ingestion.indexing.bluegreen build          # new candidate collection
+    python -m ingestion.indexing.bluegreen shadow on|off  # also search the candidate, log the overlap
+    python -m ingestion.indexing.bluegreen canary 10      # answer 10% of questions from the candidate
+    python -m ingestion.indexing.bluegreen switch         # make the candidate live
     python -m ingestion.indexing.bluegreen rollback
+    python -m ingestion.indexing.bluegreen retire         # stop updating the old collection
     python -m ingestion.indexing.bluegreen status
 
-To change the embedding model, set OPENAI_EMBEDDING_MODEL for the build, then keep it
-in .env and restart the backend right after the switch.
+While a candidate or a previous collection exists, ingestion writes every change to it too.
+To change the embedding model, set OPENAI_EMBEDDING_MODEL for the build only; each
+collection remembers its own model.
 """
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -22,53 +27,79 @@ def _client():
     return uploader.chromadb.PersistentClient(path=uploader.CHROMA_PERSIST_PATH)
 
 
-def _live_documents(name: str) -> set[str]:
-    found = _client().get_collection(name).get(where={"is_current": "True"}, include=["metadatas"])
-    return {m["document_name"] for m in found["metadatas"]}
-
-
 def current() -> dict:
     return active.read(uploader.CHROMA_PERSIST_PATH, uploader.CHROMA_COLLECTION_NAME)
 
 
-def validate(candidate: str, data_dir: Path) -> None:
-    """Every file that is searchable now, and still exists, must be searchable after the switch."""
-    present = {f.name for f in uploader.source_files(data_dir)}
-    new = _live_documents(candidate)
-    missing = sorted((_live_documents(current()["active"]) & present) - new)
-    if not new or missing:
-        raise ValueError(f"{candidate} is missing {len(missing)} document(s): {', '.join(missing[:10])}")
-    registry = uploader.Registry(active.registry_path(uploader.CHROMA_PERSIST_PATH, candidate,
+def _save(pointer: dict) -> None:
+    active.write(uploader.CHROMA_PERSIST_PATH, pointer)
+
+
+def _published(name: str) -> dict[str, str]:
+    """File name -> content hash, as that collection's registry records it."""
+    registry = uploader.Registry(active.registry_path(uploader.CHROMA_PERSIST_PATH, name,
                                                       uploader.CHROMA_COLLECTION_NAME))
     try:
-        configs = registry.configs()
+        return registry.published()
     finally:
         registry.close()
-    if configs != {uploader.pipeline_config()}:
-        raise ValueError(f"{candidate} was built with {sorted(configs)}, but the current settings are "
-                         f"{uploader.pipeline_config()}. Match OPENAI_EMBEDDING_MODEL or rebuild.")
+
+
+def validate(candidate: str, data_dir: Path) -> None:
+    """Every file that is searchable now, and still exists, must be searchable after the move, unchanged."""
+    present = {f.name for f in uploader.source_files(data_dir)}
+    live, new = _published(current()["active"]), _published(candidate)
+    behind = sorted(n for n in live.keys() & present if new.get(n) != live[n])
+    searchable = _client().get_collection(candidate).count()
+    if not searchable or behind:
+        raise ValueError(f"{candidate} is missing or behind on {len(behind)} document(s): {', '.join(behind[:10])}")
 
 
 def build(data_dir: Path, name: str | None = None) -> str:
     name = name or f"{uploader.CHROMA_COLLECTION_NAME}_{time.strftime('%Y%m%d%H%M%S')}"
-    if name == current()["active"]:
+    pointer = current()
+    if name == pointer["active"]:
         raise ValueError("Cannot build over the live collection")
+    pointer["models"] = {**pointer["models"], pointer["active"]: uploader.embedding_model(pointer["active"]),
+                         name: os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")}
+    pointer.update(candidate=name, canary=0, shadow=False)
+    _save(pointer)
     uploader.TARGET = name
     try:
         uploader.ingest_all_files(data_dir)
     except RuntimeError as error:
-        logger.warning("%s", error)  # validation below decides whether that matters
+        logger.warning("%s", error)  # validation decides whether that matters
     finally:
         uploader.TARGET = None
     return name
 
 
-def switch(name: str, data_dir: Path) -> None:
-    live = current()["active"]
-    if name == live:
-        raise ValueError(f"{name} is already live")
+def _candidate() -> str:
+    name = current()["candidate"]
+    if not name:
+        raise ValueError("No candidate; run build first")
+    return name
+
+
+def canary(percent: int, data_dir: Path) -> None:
+    if not 0 <= percent <= 100:
+        raise ValueError("Canary must be 0 to 100")
+    if percent:
+        validate(_candidate(), data_dir)
+    _save({**current(), "canary": percent})
+
+
+def shadow(on: bool) -> None:
+    _candidate()
+    _save({**current(), "shadow": on})
+
+
+def switch(data_dir: Path) -> str:
+    name, pointer = _candidate(), current()
     validate(name, data_dir)
-    active.write(uploader.CHROMA_PERSIST_PATH, name, live)
+    _save({**pointer, "active": name, "previous": pointer["active"], "candidate": None, "canary": 0,
+           "shadow": False})
+    return name
 
 
 def rollback() -> str:
@@ -76,8 +107,12 @@ def rollback() -> str:
     if not pointer["previous"]:
         raise ValueError("Nothing to roll back to")
     _client().get_collection(pointer["previous"])  # fails if it was removed
-    active.write(uploader.CHROMA_PERSIST_PATH, pointer["previous"], pointer["active"])
+    _save({**pointer, "active": pointer["previous"], "previous": pointer["active"], "canary": 0, "shadow": False})
     return pointer["previous"]
+
+
+def retire() -> None:
+    _save({**current(), "previous": None, "candidate": None, "canary": 0, "shadow": False})
 
 
 def main(args: list[str]) -> None:
@@ -86,17 +121,25 @@ def main(args: list[str]) -> None:
         if args == ["build"]:
             name = build(data_dir)
             validate(name, data_dir)
-            logger.info("Built and checked %s. Make it live with: switch %s", name, name)
-        elif len(args) == 2 and args[0] == "switch":
-            switch(args[1], data_dir)
-            logger.info("%s is live", args[1])
+            logger.info("Built and checked %s. Next: shadow on, canary N, or switch", name)
+        elif len(args) == 2 and args[0] == "canary" and args[1].isdigit():
+            canary(int(args[1]), data_dir)
+            logger.info("%s%% of questions use the candidate", args[1])
+        elif len(args) == 2 and args[0] == "shadow" and args[1] in ("on", "off"):
+            shadow(args[1] == "on")
+            logger.info("Shadow testing %s; the backend log shows the overlap", args[1])
+        elif args == ["switch"]:
+            logger.info("%s is live", switch(data_dir))
         elif args == ["rollback"]:
-            logger.info("%s is live again (changes indexed since the switch are not in it)", rollback())
+            logger.info("%s is live again", rollback())
+        elif args == ["retire"]:
+            retire()
+            logger.info("Only the live collection is updated now")
         elif args == ["status"]:
-            logger.info("%s; collections: %s", current(), sorted(c.name for c in _client().list_collections()
-                                                                  if not c.name.startswith("ask-")))
+            logger.info("%s", current())
         else:
-            sys.exit("Usage: python -m ingestion.indexing.bluegreen build | switch NAME | rollback | status")
+            sys.exit("Usage: python -m ingestion.indexing.bluegreen build | shadow on|off | canary N | "
+                     "switch | rollback | retire | status")
 
 
 if __name__ == "__main__":
