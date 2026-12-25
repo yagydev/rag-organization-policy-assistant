@@ -15,3 +15,6 @@ data/raw/*
 # Deploy index (personal documents removed) is committed on purpose
 !deploy/chroma_db/
 .claude/
+
+# names your own files
+data/departments.json

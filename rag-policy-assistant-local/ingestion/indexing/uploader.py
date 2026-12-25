@@ -13,6 +13,7 @@ from ingestion.processing.text_cleaner import clean_text
 from ingestion.chunking.policy_chunker import create_chunks, CHUNK_SIZE, CHUNK_OVERLAP
 from ingestion.embeddings.embedder import generate_embeddings_for_chunks
 from ingestion.indexing.registry import Registry
+from ingestion.indexing.departments import SHARED, department_for, load_rules
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -52,6 +53,15 @@ def live_chunks(collection, name: str, include: list[str]) -> dict:
     return collection.get(where={"$and": [{"document_name": name}, {"is_current": "True"}]}, include=include)
 
 
+def assign_department(collection, name: str, department: str) -> bool:
+    """Change who can read an already indexed file. Metadata only: nothing is embedded."""
+    live = live_chunks(collection, name, ["metadatas"])
+    if all(m.get("department") == department for m in live["metadatas"]):
+        return False
+    collection.update(ids=live["ids"], metadatas=[{**m, "department": department} for m in live["metadatas"]])
+    return True
+
+
 def ingest_file(file_path: Path, document_id: str, metadata: dict, registry: Registry) -> str:
     """Publish one file. Returns "indexed", "unchanged" or "adopted".
 
@@ -66,7 +76,7 @@ def ingest_file(file_path: Path, document_id: str, metadata: dict, registry: Reg
 
     if (row and row["status"] == "ACTIVE" and row["content_hash"] == content_hash and row["config"] == config
             and len(live_chunks(collection, name, [])["ids"]) == row["chunk_count"]):
-        return "unchanged"
+        return "reassigned" if assign_department(collection, name, metadata.get("department", SHARED)) else "unchanged"
 
     version = 1 if row is None else row["version"] + (row["content_hash"] != content_hash)
 
@@ -88,6 +98,7 @@ def ingest_file(file_path: Path, document_id: str, metadata: dict, registry: Reg
         existing = live_chunks(collection, name, ["documents", "metadatas"])
         if (sorted(existing["documents"] or []) == sorted(c["text"] for c in chunks)
                 and all(m.get("document_id") == document_id for m in existing["metadatas"])):
+            assign_department(collection, name, metadata.get("department", SHARED))
             registry.publish(name, document_id, 1, content_hash, config, len(chunks))
             return "adopted"
 
@@ -106,7 +117,7 @@ def ingest_file(file_path: Path, document_id: str, metadata: dict, registry: Reg
                 "document_name": name,
                 "page_number": chunk["page_number"],
                 "section": chunk["section"],
-                "department": metadata.get("department", ""),
+                "department": metadata.get("department", SHARED),
                 "policy_type": metadata.get("policy_type", ""),
                 "version": str(version),
                 "effective_date": metadata.get("effective_date", ""),
@@ -170,7 +181,8 @@ def remove_deleted_files(data_dir: Path, apply: bool = False, registry: Registry
 
 def ingest_all_files(data_dir: Path) -> dict[str, int]:
     files = source_files(data_dir)
-    counts = {"indexed": 0, "unchanged": 0, "adopted": 0}
+    counts = {"indexed": 0, "unchanged": 0, "adopted": 0, "reassigned": 0}
+    rules = load_rules(data_dir.parent / "departments.json")
 
     if not files:
         logger.warning(f"No supported files found in {data_dir}. Supported: {SUPPORTED_EXTENSIONS}")
@@ -183,11 +195,12 @@ def ingest_all_files(data_dir: Path) -> dict[str, int]:
     try:
         for i, file_path in enumerate(files, 1):
             try:
+                department = department_for(file_path.name, rules)
                 result = ingest_file(
                     file_path,
                     document_id=document_id_for(file_path),
                     metadata={
-                        "department": "General",
+                        "department": department,
                         "policy_type": "Reference Document",
                         "effective_date": "2026-01-01",
                         "access_level": "Internal Use",
@@ -197,13 +210,17 @@ def ingest_all_files(data_dir: Path) -> dict[str, int]:
                 counts[result] += 1
                 if result == "indexed":
                     logger.info(f"Indexed [{i}/{len(files)}]: {file_path.name}")
+                elif result == "reassigned":
+                    logger.info(f"Now {department}: {file_path.name}")
             except Exception as e:
                 failed.append(file_path.name)
                 logger.error(f"Failed to ingest {file_path.name}: {e}")
     finally:
+        if counts["reassigned"]:
+            os.utime(Path(CHROMA_PERSIST_PATH) / "ingestion_registry.sqlite")
         registry.close()
 
-    logger.info("Indexed %(indexed)d, unchanged %(unchanged)d, recorded without re-embedding %(adopted)d", counts)
+    logger.info("Indexed %(indexed)d, unchanged %(unchanged)d, recorded without re-embedding %(adopted)d, moved department %(reassigned)d", counts)
     if failed:
         raise RuntimeError(f"{len(failed)} of {len(files)} files failed: {', '.join(failed)}")
     return counts

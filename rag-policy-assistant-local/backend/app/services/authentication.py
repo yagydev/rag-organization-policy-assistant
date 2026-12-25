@@ -15,17 +15,22 @@ security = HTTPBearer()
 @dataclass
 class AuthenticatedUser:
     user_id: str = "local-user"
+    departments: frozenset[str] | None = frozenset()  # None: every department
 
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> AuthenticatedUser:
-    token = credentials.credentials
+    token = credentials.credentials.encode()
 
-    if not secrets.compare_digest(token, settings.api_secret_key):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key.",
-        )
+    if secrets.compare_digest(token, settings.api_secret_key.encode()):
+        return AuthenticatedUser(departments=None)
 
-    return AuthenticatedUser()
+    for code, departments in settings.access_codes.items():
+        if secrets.compare_digest(token, code.encode()):
+            return AuthenticatedUser(user_id="department-user", departments=departments)
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid API key.",
+    )

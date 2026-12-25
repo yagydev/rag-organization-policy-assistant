@@ -48,6 +48,8 @@ python -m ingestion.indexing.uploader
 
 Unchanged files are skipped, a changed file gets a new version, and search keeps the previous version until the new one is complete. `--status` shows what is published and any unfinished file. The run fails if any file fails. Files removed from `data/raw` stay searchable until you prune them: preview with `python -m ingestion.indexing.uploader --prune-preview`, then remove with `--prune`.
 
+To restrict files to a department, list filename patterns in `data/departments.json`, for example `{"Compliance": ["*kyc*"]}`, run ingestion, and add a limited code to `DEPARTMENT_ACCESS_CODES`. Unmatched files are `General`. `API_SECRET_KEY` reads everything. Search merges vector and keyword results.
+
 ChromaDB creates a `chroma_db/` folder automatically — no setup needed.
 
 ### 4. Frontend

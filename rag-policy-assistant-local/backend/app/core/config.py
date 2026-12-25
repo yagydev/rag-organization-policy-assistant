@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     # Simple API key auth (replaces Azure AD)
     api_secret_key: str
 
+    # Optional limited codes: "code-one:Compliance,Risk;code-two:Customer Support".
+    # They read General plus the listed departments. api_secret_key reads everything.
+    department_access_codes: str = ""
+
     # Comma-separated list of browser origins allowed to call the API
     allowed_origins: str = "http://localhost:5173"
 
@@ -25,6 +29,16 @@ class Settings(BaseSettings):
 
     # Set true only behind a reverse proxy (Render, Railway, ...) that appends the client IP to X-Forwarded-For
     trust_proxy: bool = False
+
+    @property
+    def access_codes(self) -> dict[str, frozenset[str]]:
+        codes = {}
+        for entry in filter(str.strip, self.department_access_codes.split(";")):
+            code, separator, departments = entry.partition(":")
+            if not separator or len(code.strip()) < 16:
+                raise ValueError("Each DEPARTMENT_ACCESS_CODES entry needs a code of 16+ characters and ':'")
+            codes[code.strip()] = frozenset(d.strip() for d in departments.split(",") if d.strip())
+        return codes
 
     @property
     def allowed_origins_list(self) -> list[str]:
@@ -39,3 +53,4 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+settings.access_codes  # a malformed entry stops the server at start-up
