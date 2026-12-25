@@ -57,6 +57,32 @@ class StudyTest(unittest.TestCase):
             )
         )
 
+    def test_app_pages_become_cited_evidence(self):
+        req = study.Question(
+            key="a" * 64,
+            query="How do refunds work?",
+            search="How do refunds work?",
+            context=[
+                {
+                    "title": "Refund rules",
+                    "url": "/kit/refunds#rules",
+                    "text": "Refunds are issued to the original payment method within five days.",
+                }
+            ],
+        )
+        rows = study.passages(req)
+        app = [row for row in rows if row["document_name"].startswith("This app")]
+        self.assertEqual(app[0]["document_name"], "This app · Refund rules")
+        self.assertEqual(app[0]["section"], "/kit/refunds#rules")
+        # Links must stay inside the app, and the list stays short.
+        with self.assertRaises(ValueError):
+            study.AppPage(title="x", url="https://example.com", text="x")
+        with self.assertRaises(ValueError):
+            study.Question(
+                key="a" * 64, query="q", search="q",
+                context=[{"title": "t", "url": "/a", "text": "x"}] * 5,
+            )
+
     def test_private_search_and_delete(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
