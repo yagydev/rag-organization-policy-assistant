@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     # They read General plus the listed departments. api_secret_key reads everything.
     department_access_codes: str = ""
 
+    # Local development only: let requests without an access code through. It is ignored unless every
+    # allowed origin is on this machine, so a hosted deployment keeps asking for the code.
+    open_access: bool = False
+
     # Comma-separated list of browser origins allowed to call the API
     allowed_origins: str = "http://localhost:5173"
 
@@ -39,6 +43,14 @@ class Settings(BaseSettings):
                 raise ValueError("Each DEPARTMENT_ACCESS_CODES entry needs a code of 16+ characters and ':'")
             codes[code.strip()] = frozenset(d.strip() for d in departments.split(",") if d.strip())
         return codes
+
+    @property
+    def open_access_active(self) -> bool:
+        def local(origin: str) -> bool:
+            return any(origin == host or origin.startswith(host + ":") for host in ("http://localhost", "http://127.0.0.1"))
+
+        origins = self.allowed_origins_list
+        return self.open_access and bool(origins) and all(local(o) for o in origins)
 
     @property
     def allowed_origins_list(self) -> list[str]:

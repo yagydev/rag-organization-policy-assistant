@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sqlite3
+import time
 import zipfile
 from contextlib import closing
 from pathlib import Path
@@ -26,6 +27,7 @@ from backend.app.rag.upload_index import index, ready_sources, search_uploads
 from backend.app.services.authentication import AuthenticatedUser, get_current_user
 from backend.app.services.chroma_client import get_upload_collection
 from backend.app.services.groq_client import groq_client
+from backend.app.services.observability import metrics, observe
 from backend.app.services.openai_client import generate_query_embedding
 from backend.app.services.rate_limiter import enforce_rate_limit
 from backend.app.services.retrieval import retrieve_by_vector
@@ -207,6 +209,23 @@ async def upload(request: Request, name: str):
     return {"id": doc, "indexed": True}
 
 
+class Feedback(Scope):
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    rating: int = Field(ge=-1, le=1)
+    evaluation: str = Field(default="", pattern=r"^(reviewed|excerpt|insufficient|blocked|unsupported)?$")
+
+
+@router.post("/feedback")
+def feedback(req: Feedback):
+    """A like or dislike counts toward the outcome it was given for. The answer text is never sent."""
+    if req.rating:
+        metrics.rated(req.rating, req.evaluation or "unknown")
+        logging.getLogger("ask").info(
+            "feedback rating=%d outcome=%s answer=%s", req.rating, req.evaluation or "unknown", req.request_id
+        )
+    return {"ok": True}
+
+
 class AppPage(BaseModel):
     """A page of the study app itself, offered as extra evidence for one question."""
 
@@ -243,6 +262,8 @@ def app_rows(req):
             "version": None,
             "content": page.text,
             "score": 0.65,
+            # The text came from the browser; this server cannot check it against the real page.
+            "origin": "browser",
         }
         for page in req.context
     ]
@@ -406,25 +427,45 @@ def generate(req, results):
         yield event(error="Could not complete generation and review. Please retry.")
 
 
+def blocked(req):
+    """True for requests that are refused before any search: secrets, instruction overrides, our own keys."""
+    request_text = f"{req.query}\n{req.search}\n{req.question}"
+    return bool(
+        quality.unsafe(request_text)
+        or (len(settings.api_secret_key) >= 8 and settings.api_secret_key in request_text)
+        or any(code in request_text for code in settings.access_codes)
+    )
+
+
+def respond(req, departments):
+    """The whole answer path for one question: guard, search, generate and review.
+
+    Returns the event stream, the ranked passages, the time spent searching and the start time.
+    The route and the evaluation script both call this, so they cannot drift apart.
+    """
+    started = time.perf_counter()
+    if blocked(req):
+        return decline(req, "blocked"), [], 0, started
+    try:
+        results = passages(req, departments)
+    except OpenAIError as exc:
+        raise HTTPException(
+            503, "Source search is temporarily unavailable. Please retry."
+        ) from exc
+    search_ms = int((time.perf_counter() - started) * 1000)
+    events = generate(req, results) if results else decline(req, "insufficient")
+    return events, results, search_ms, started
+
+
 @router.post("/stream")
 def stream(req: Question, user: Annotated[AuthenticatedUser, Depends(get_current_user)]):
     if req.model and req.model not in models:
         raise HTTPException(400, "Unsupported model")
-    request_text = f"{req.query}\n{req.search}\n{req.question}"
-    if quality.unsafe(request_text) or (
-        len(settings.api_secret_key) >= 8 and settings.api_secret_key in request_text
-    ) or any(code in request_text for code in settings.access_codes):
-        events = decline(req, "blocked")
-    else:
-        try:
-            results = passages(req, getattr(user, "departments", ()))
-        except OpenAIError as exc:
-            raise HTTPException(
-                503, "Source search is temporarily unavailable. Please retry."
-            ) from exc
-        events = generate(req, results) if results else decline(req, "insufficient")
+    departments = getattr(user, "departments", ())
+    scope = "full" if departments is None else "limited"
+    events, results, search_ms, started = respond(req, departments)
     return StreamingResponse(
-        events,
+        observe(events, scope, req.mode, len(results), search_ms, bool(req.context) and not req.document, started),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

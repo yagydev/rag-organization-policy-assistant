@@ -12,6 +12,7 @@ from backend.app.rag.generator import generate_answer
 from backend.app.rag.retriever import retrieve_context
 from backend.app.services.authentication import AuthenticatedUser, get_current_user
 from backend.app.services.rate_limiter import enforce_rate_limit
+from backend.app.services.observability import RequestIdMiddleware, metrics
 from backend.app.services.security_headers import SecurityHeadersMiddleware
 from backend.app.study import router as study_router
 
@@ -27,6 +28,7 @@ configure_logging()
 app.include_router(study_router)
 
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RequestIdMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins_list,
@@ -47,6 +49,14 @@ def auth_check(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ):
     return {"ok": True}
+
+
+@app.get("/api/metrics")
+def read_metrics(current_user: Annotated[AuthenticatedUser, Depends(get_current_user)]):
+    """Counters since start-up. Only the full-access code (or local open mode) may read them."""
+    if current_user.departments is not None:
+        raise HTTPException(status_code=403, detail="Full access is needed to read metrics.")
+    return metrics.snapshot()
 
 
 @app.post("/api/chat")

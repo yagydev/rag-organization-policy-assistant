@@ -11,13 +11,18 @@ logger = logging.getLogger(__name__)
 
 # departments: None reads everything; otherwise only these plus the shared one
 SHARED = "General"
+RESTRICTED = "Restricted"  # an access level only the full-access code may read
 
 
 def _visible(departments) -> dict:
     published = {"is_current": "True"}
     if departments is None:
         return published
-    return {"$and": [published, {"department": {"$in": sorted({SHARED, *departments})}}]}
+    return {"$and": [
+        published,
+        {"department": {"$in": sorted({SHARED, *departments})}},
+        {"access_level": {"$ne": RESTRICTED}},
+    ]}
 
 
 def _cosine(a, b) -> float:

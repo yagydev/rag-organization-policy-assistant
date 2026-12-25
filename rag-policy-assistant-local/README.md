@@ -132,6 +132,25 @@ Groq LLM (llama-3.3-70b) + system prompt
 Answer + citations
 ```
 
+## Evaluating answers
+
+`scripts/evaluate.py` scores the same code path the Ask AI page uses (`study.respond`), so the numbers describe what users get.
+
+```bash
+python -m scripts.evaluate                      # search only: is the right source in the top 5? (no chat model)
+python -m scripts.evaluate --answers            # full path: guard, search, draft, checks, source review
+python -m scripts.evaluate --answers --tag hinglish
+```
+
+Copy `data/eval_questions.example.json` to `data/eval_questions.json` and edit it. A case lists the question, the file
+patterns that count as the right source (`[]` when the documents cannot answer), and optionally the expected outcome,
+facts the answer must contain, strings that must never appear (`forbid`, a leak), `scope` (`limited` reads only the
+shared department), `hi` for Hinglish, and `tags`.
+
+Every run is saved in `data/eval_runs/` and compared with the last complete run of the same kind. The script exits with
+1 if a leak is found, a floor is missed (`data/eval_thresholds.json` can change them), a metric fell by more than 0.05, or
+the run was incomplete because the provider rate-limited it. Question files and run history stay local (git-ignored).
+
 ## Cost breakdown
 
 | Service | Free tier |

@@ -51,7 +51,14 @@ class FormatTests(unittest.TestCase):
     def test_metadata_is_read_never_invented(self):
         path = self.root / "kyc.md"
         path.write_text("---\npolicy_type: KYC\n---\ntext")
-        self.assertEqual(metadata.metadata_for(path, {}), {"policy_type": "KYC", "effective_date": ""})
+        self.assertEqual(metadata.metadata_for(path, {}),
+                         {"policy_type": "KYC", "effective_date": "", "access_level": "Internal Use"})
+        board = path.with_name("board.md")
+        board.write_text("---\naccess_level: Restricted\n---\ntext")
+        self.assertEqual(metadata.metadata_for(board, {})["access_level"], "Restricted")
+        board.write_text("---\naccess_level: Secret\n---\ntext")
+        with self.assertRaises(ValueError):  # an unknown level is refused, never guessed
+            metadata.metadata_for(board, {})
         rules = {"kyc*": {"effective_date": "2026-04-01"}}
         self.assertEqual(metadata.metadata_for(path, rules)["effective_date"], "2026-04-01")
         (self.root / "metadata.json").write_text('{"*": {"effective_date": "April"}}')

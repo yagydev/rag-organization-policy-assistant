@@ -133,16 +133,23 @@ def window(text, topic, limit, question=""):
     return text[start : start + limit]
 
 
+FILLER = {
+    "what", "the", "how", "does", "and", "are", "would", "you", "your", "can", "could", "should",
+    "did", "why", "when", "which", "with", "from", "that", "this", "use", "using", "give", "tell",
+}
+
+
+def stem(word):
+    """Light suffix stripping so 'limiter', 'limiting' and 'limits' meet at 'limit'."""
+    for suffix in ("ers", "ing", "er", "es", "ed", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[: -len(suffix)]
+    return word
+
+
 def rank(rows, question, topic, limit=5):
     """Rerank vector candidates using the question, headings and definition evidence."""
-    terms = set(re.findall(r"\w{3,}", normalize(topic or question))) - {
-        "what",
-        "the",
-        "how",
-        "does",
-        "and",
-        "are",
-    }
+    terms = {stem(t) for t in re.findall(r"\w{3,}", normalize(topic or question))} - FILLER
     ranked = []
     seen = set()
     for row in rows:
@@ -160,7 +167,8 @@ def rank(rows, question, topic, limit=5):
         seen.add(body)
         heading = normalize(re.sub(r"[-_]", " ", title))
         words = set(re.findall(r"\w+", body))
-        overlap = len(terms & words) / max(1, len(terms))
+        stems = {stem(w) for w in words}
+        overlap = len(terms & stems) / max(1, len(terms))
         score = float(row.get("score") or 0)
         if topic:
             name = re.escape(topic)
@@ -209,7 +217,7 @@ def rank(rows, question, topic, limit=5):
                 direct
                 or (titled and mentions)
                 or mentions >= 2
-                or (mentions and coverage >= 2)
+                or (mentions and (coverage >= 2 or len(topic.split()) >= 2))
             ):
                 continue
             score += 0.11 * coverage

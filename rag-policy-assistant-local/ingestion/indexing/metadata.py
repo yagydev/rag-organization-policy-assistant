@@ -1,4 +1,5 @@
-"""Policy type and effective date of a file. Nothing is invented: unknown values stay empty.
+"""Policy type, effective date and access level of a file. Nothing is invented: unknown values stay empty
+(the access level defaults to "Internal Use"; "Restricted" needs the full-access code).
 
 Order: data/metadata.json {"*kyc*": {"policy_type": "KYC", "effective_date": "2026-04-01"}},
 then "key: value" front matter at the top of a .md or .txt file.
@@ -9,8 +10,10 @@ from datetime import date
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-KEYS = ("policy_type", "effective_date")
-DEFAULTS = {"policy_type": "General", "effective_date": ""}
+KEYS = ("policy_type", "effective_date", "access_level")
+DEFAULTS = {"policy_type": "General", "effective_date": "", "access_level": "Internal Use"}
+# "Restricted" is readable only with the full-access code, whatever the department
+ACCESS_LEVELS = ("Public", "Internal Use", "Restricted")
 
 
 def _check(values: dict, where: str) -> dict:
@@ -19,6 +22,8 @@ def _check(values: dict, where: str) -> dict:
             raise ValueError(f"{where}: only {', '.join(KEYS)} text values are allowed")
     if values.get("effective_date"):
         date.fromisoformat(values["effective_date"])
+    if values.get("access_level") and values["access_level"] not in ACCESS_LEVELS:
+        raise ValueError(f"{where}: access_level must be one of {', '.join(ACCESS_LEVELS)}")
     return values
 
 

@@ -1,3 +1,4 @@
+import os
 import io
 import json
 import tempfile
@@ -5,6 +6,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import MagicMock, patch
+
+os.environ["OPEN_ACCESS"] = "false"  # the tests must not depend on the local .env
 
 import chromadb
 from docx import Document

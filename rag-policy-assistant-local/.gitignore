@@ -21,3 +21,5 @@ data/departments.json
 data/metadata.json
 data/eval_questions.json
 data/eval_results.json
+data/eval_runs/
+data/eval_thresholds.json
