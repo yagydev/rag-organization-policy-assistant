@@ -207,6 +207,14 @@ async def upload(request: Request, name: str):
     return {"id": doc, "indexed": True}
 
 
+class AppPage(BaseModel):
+    """A page of the study app itself, offered as extra evidence for one question."""
+
+    title: str = Field(min_length=1, max_length=200)
+    url: str = Field(pattern=r"^/[A-Za-z0-9/_.#-]{0,300}$")
+    text: str = Field(min_length=1, max_length=1500)
+
+
 class Question(Scope):
     question: str = Field(default="", max_length=2000)
     mode: str = Field(default="chat", pattern="^(chat|architect|interview)$")
@@ -217,10 +225,27 @@ class Question(Scope):
     document: str = Field(
         default="", pattern=r"^(doc-[a-f0-9]{64}(,doc-[a-f0-9]{64}){0,4})?$"
     )
+    # Matching pages of the app, used only when no files are selected.
+    context: list[AppPage] = Field(default_factory=list, max_length=4)
 
 
 def focus(req):
     return (req.question or req.query.split("\n\n")[0]).strip()
+
+
+def app_rows(req):
+    """Pages of the app become passages. Citations name the page and keep its link."""
+    return [
+        {
+            "document_name": "This app · " + page.title,
+            "section": page.url,
+            "page_number": None,
+            "version": None,
+            "content": page.text,
+            "score": 0.65,
+        }
+        for page in req.context
+    ]
 
 
 def passages(req, departments=()):
@@ -241,6 +266,7 @@ def passages(req, departments=()):
     results = list(retrieve_by_vector(vector, 24, query=search, departments=departments))
     if ids:
         results.extend(search_uploads(req, vector, ids))
+    results.extend(app_rows(req))
     return quality.rank(results, question, topic)
 
 
